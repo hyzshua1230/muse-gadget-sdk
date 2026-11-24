@@ -78,6 +78,8 @@ typedef enum {
     LED_VOICE_REPLAY_WAIT,   // EasyInput：两灯暖黄呼吸，等待完整缓存
     LED_VOICE_REPLAY_NOTICE, // EasyInput：暖黄闪烁两次
     LED_VOICE_END_CANDIDATE, // EasyInput：蓝色呼吸，仍在接收停顿后的语音
+    LED_VOICE_FOLLOWUP,      // EasyInput：青蓝呼吸，免唤醒连续追问窗口
+    LED_VOICE_GREETING,      // EasyInput：青绿柔光，唤醒应答播报中（麦克风未开启）
 } led_voice_t;
 #if CONFIG_HOMEHUB_EASYINPUT_OLED
 // 只读取已发布状态；OLED任务不持有LED锁执行I2C。

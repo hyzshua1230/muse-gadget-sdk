@@ -75,6 +75,34 @@ int main(void) {
 }
 ''', cpp=True)
 
+    def test_20261102_reply_with_extra_message_keeps_only_briefing_body(self):
+        execute(self, r'''
+#include <assert.h>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include "muse_briefing_text.h"
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    std::ifstream input(argv[1], std::ios::binary);
+    assert(input.good());
+    std::string original((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    std::string value = original;
+    const char *reason = NULL;
+    assert(muse_briefing_speech(&value[0], &reason));
+    assert(!strcmp(reason, "ok"));
+    std::string speech(value.c_str());
+    assert(speech.find("北京时间2026-11-02") == 0);
+    assert(speech.find("https://") == std::string::npos);
+    assert(speech.find("Codex") == std::string::npos);
+    // 第二段无简报日期，不得作为简报朗读。
+    std::string extra = original.substr(original.find("Codex"));
+    assert(!muse_briefing_speech(&extra[0], &reason));
+    assert(!strcmp(reason, "header_date_invalid"));
+    return 0;
+}
+''', cpp=True, args=(str(ROOT / 'tests/fixtures/briefing-plain-20261102.txt'),))
+
     def test_plain_sample_contains_the_three_reported_differences(self):
         # 固定用户提供的失败样本；只核验样本结构，不声称核验新闻事实。
         text = (ROOT / 'tests/fixtures/briefing-plain-20261017.txt').read_text(encoding='utf-8')

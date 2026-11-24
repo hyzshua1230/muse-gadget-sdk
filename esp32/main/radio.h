@@ -16,6 +16,10 @@ typedef struct {
 
 esp_err_t radio_init(void);
 void radio_toggle(void);
+void radio_timer_mode(void);
+bool radio_timer_steps(int steps);
+bool radio_timer_confirm(void);
+int radio_timer_candidate(void);
 void radio_next(void);
 void radio_select_mode(void);
 bool radio_select_steps(int steps);

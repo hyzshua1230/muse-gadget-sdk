@@ -2145,7 +2145,8 @@ static void on_button_short_press(void) {
     }
 
 #if CONFIG_HOMEHUB_LED_BACKEND_EASYINPUT_V2 && CONFIG_HOMEHUB_QWEN_TTS && CONFIG_HOMEHUB_VOICE && !CONFIG_MUSE_ENABLED
-    voice_story();
+    voice_live_press();
+    // voice_story();
 #else
     ESP_LOGI(TAG, "button short-press ignored; setup already complete");
 #endif

@@ -47,6 +47,10 @@ void voice_toggle_mute(void);
 void voice_replay(void);
 #if CONFIG_HOMEHUB_LED_BACKEND_EASYINPUT_V2 && CONFIG_HOMEHUB_QWEN_TTS && CONFIG_HOMEHUB_VOICE && !CONFIG_MUSE_ENABLED
 // S8短按提交故事事件，按键任务不执行网络或音频操作。
+// S8短按：实时流式对话（免唤醒多轮、一键打断直接说）
+void voice_live_press(void);
+void voice_live_exit(void);
+bool voice_is_live(void);
 void voice_story(void);
 // S5短按：文字简报，无录音/ASR；与故事共用语音任务。
 void voice_briefing(void);

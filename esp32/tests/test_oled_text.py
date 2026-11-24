@@ -55,8 +55,9 @@ class OledTextTest(unittest.TestCase):
 typedef enum { NET_SETUP, NET_WIFI, NET_SERVICE, NET_PAIR, NET_READY } network_state_t;
 typedef enum { VOICE_DIAL_VOLUME, VOICE_DIAL_BRIGHTNESS, VOICE_DIAL_RADIO } voice_dial_mode_t;
 typedef enum { LED_VOICE_IDLE, LED_VOICE_LISTENING, LED_VOICE_END_CANDIDATE,
-    LED_VOICE_TRANSCRIBING, LED_VOICE_THINKING, LED_VOICE_BUFFERING,
-    LED_VOICE_SPEAKING, LED_VOICE_ERROR, LED_VOICE_REPLAY_WAIT } led_voice_t;
+    LED_VOICE_FOLLOWUP, LED_VOICE_GREETING, LED_VOICE_TRANSCRIBING, LED_VOICE_THINKING,
+    LED_VOICE_BUFFERING, LED_VOICE_SPEAKING, LED_VOICE_ERROR,
+    LED_VOICE_REPLAY_WAIT } led_voice_t;
 static int net = NET_READY, mv = 3900;
 static bool muted, paused, external, charging, halted;
 static int64_t now = 100000000LL, s_last_active_time;
@@ -216,6 +217,16 @@ int main(void) {
     assert(!strcmp(rows[2], "AUDIO: PAUSED"));
     render(frame, LED_VOICE_REPLAY_WAIT);
     assert(!strcmp(rows[2], "REPLAY: WAIT") && !strcmp(rows[3], "AUTO RESUME"));
+    paused = false;
+    render(frame, LED_VOICE_FOLLOWUP);
+    assert(last_avatar == s_robot_listen && !s_is_sleeping && !s_radio_dim);
+    assert(!strcmp(rows[2], "AI: FOLLOW UP") && !strcmp(rows[3], "SPEAK OR S4 END"));
+    assert(!strcmp(rows[7], "SPEAK NOW   S4 EXIT"));
+    render(frame, LED_VOICE_GREETING);
+    assert((last_avatar == s_robot_speak || last_avatar == s_robot_speak_closed) && !s_is_sleeping && !s_radio_dim);
+    assert(!strcmp(rows[2], "AI: GREETING") && !strcmp(rows[3], "WAIT TO SPEAK"));
+    assert(!strcmp(rows[7], "S1 TALK  S4 CANCEL"));
+    paused = true;
     render(frame, LED_VOICE_ERROR); assert(!strcmp(rows[2], "NET: DNS ERROR"));
     halted = true;
     render(frame, LED_VOICE_IDLE);

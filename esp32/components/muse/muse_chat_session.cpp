@@ -80,6 +80,9 @@ extern "C" {
 #endif
 #if CONFIG_HOMEHUB_QWEN_TTS
 #include "muse_qwen_tts.h"
+#include "muse_qwen_tts_stream.h"
+#include "muse_qwen_llm.h"
+extern "C" bool voice_is_live(void) __attribute__((weak));
 #include "muse_briefing_text.h"
 static int16_t *s_qwen_pcm;
 static size_t s_qwen_frames, s_qwen_position;
@@ -1146,6 +1149,8 @@ static void turn_finish(void)
 #endif
 #if CONFIG_HOMEHUB_QWEN_TTS
     muse_qwen_tts_cancel();
+    muse_qwen_tts_stream_cancel();
+    muse_qwen_llm_cancel();
     free(s_qwen_pcm);
     s_qwen_pcm = nullptr;
     s_qwen_frames = s_qwen_position = 0;
@@ -1227,7 +1232,12 @@ static bool turn_start(uint32_t gen, bool text)
     s_reply_shown[0] = '\0';
     s_turn.start_us = now_us();
     resampler_init(&s_turn.up, MIC_RATE, DICT_RATE);
-    if (!ensure_connected()) {
+    bool live_turn_start = false;
+#if CONFIG_HOMEHUB_QWEN_TTS
+    if (voice_is_live && voice_is_live()) live_turn_start = true;
+    else muse_qwen_llm_clear_history();
+#endif
+    if (!live_turn_start && !ensure_connected()) {
         turn_fail(muse_hatch_configured() ? "CAN'T REACH MUSE" : "MUSE NOT SET UP");
         return false;
     }
@@ -1431,6 +1441,9 @@ static bool (*s_local_command)(const char *);
 void muse_hatch_set_local_command_handler(bool (*handler)(const char *)) { s_local_command = handler; }
 #endif
 
+static int bind_msg(const char *id, cJSON *payload);
+static void start_tts(void);
+
 static void post_chat(const char *text)
 {
     if (s_turn.chat_posted) {
@@ -1450,6 +1463,21 @@ static void post_chat(const char *text)
     emit(MUSE_HATCH_EV_HEARD, text);
 #if CONFIG_HOMEHUB_RADIO
     if (s_local_command && s_local_command(text)) { turn_done(true); return; }
+#endif
+    #if CONFIG_HOMEHUB_QWEN_TTS
+    if (voice_is_live && voice_is_live()) {
+        s_turn.chat_posted = true;
+        s_turn.chat_us = s_turn.last_event_us = now_us();
+        s_turn.phase = P_WAIT_REPLY;
+        s_turn.acked = true;
+        int i = bind_msg("qwen_live_1", nullptr);
+        if (i >= 0) {
+            s_turn.msgs[i].pcm_start = s_turn.pcm_out;
+            ESP_LOGI(TAG, "S8 Live turn: starting domestic Qwen LLM for \"%s\"", text);
+            muse_qwen_llm_start(text, s_turn.gen);
+            return;
+        }
+    }
 #endif
     send_chat(text, "text");
 }
@@ -1491,7 +1519,12 @@ static void poll_qwen_asr(void)
     }
     char *text = nullptr;
     int result = muse_qwen_asr_result(s_turn.gen, &text);
-    if (result > 0) post_chat(text);
+    if (result > 0) {
+#if CONFIG_HOMEHUB_QWEN_TTS
+        if (voice_is_live && voice_is_live()) muse_qwen_tts_stream_begin(s_turn.gen);
+#endif
+        post_chat(text);
+    }
     else if (result < 0) qwen_turn_fail("QWEN ASR FAILED", muse_qwen_asr_error());
     free(text);
 }
@@ -1589,6 +1622,9 @@ static int bind_msg(const char *id, cJSON *payload)
     }
     /* Once the ack names our message, replies to anything else are someone else's. */
     if (parent && parent[0] && s_turn.acked && !is_user_id(parent) && find_msg(parent) < 0) {
+#if CONFIG_HOMEHUB_LED_BACKEND_EASYINPUT_V2 && CONFIG_HOMEHUB_QWEN_TTS && !CONFIG_MUSE_ENABLED
+        if (s_turn.briefing) ESP_LOGI(TAG, "briefing message rejected: msg=%s reason=foreign_parent", id);
+#endif
         muse_chat_reject(&s_turn.rejected, id);
         return -1;
     }
@@ -1658,6 +1694,23 @@ static void show_reply_start(const msg_t &m)
 static void message_done(int i, const char *final_text)
 {
     msg_t &m = s_turn.msgs[i];
+#if CONFIG_HOMEHUB_LED_BACKEND_EASYINPUT_V2 && CONFIG_HOMEHUB_QWEN_TTS && !CONFIG_MUSE_ENABLED
+    if (s_turn.briefing) {
+        // 只记录结构，不记录回复正文；区分最终消息覆盖、缺头和重复完成事件。
+        const char *streamed = s_turn.texts ? s_turn.texts + i * TEXT_MAX : "";
+        const char *candidate = final_text ? final_text : "";
+        const char *stream_date = strstr(streamed, "【北京时间】");
+        const char *final_date = strstr(candidate, "【北京时间】");
+        stream_date = stream_date ? stream_date + strlen("【北京时间】") : streamed;
+        final_date = final_date ? final_date + strlen("【北京时间】") : candidate;
+        int date[3];
+        bool stream_header = muse_briefing_date(stream_date, streamed + strlen(streamed), date) != nullptr;
+        bool final_header = muse_briefing_date(final_date, candidate + strlen(candidate), date) != nullptr;
+        ESP_LOGI(TAG, "briefing candidate: msg=%s already_done=%u stream_bytes=%u final_bytes=%u stream_header=%u final_header=%u",
+                 m.id, unsigned(m.done), unsigned(strlen(streamed)), unsigned(strlen(candidate)),
+                 unsigned(stream_header), unsigned(final_header));
+    }
+#endif
     if (m.done) {
         return;
     }
@@ -1720,6 +1773,54 @@ static const char *msg_id(cJSON *payload, cJSON *event)
     return id && id[0] ? id : nullptr;
 }
 
+#if CONFIG_HOMEHUB_QWEN_TTS
+static void poll_qwen_llm(void)
+{
+    if (s_turn.nmsgs <= 0) return;
+    msg_t &m = s_turn.msgs[0];
+    if (strcmp(m.id, "qwen_live_1") != 0 || m.done) return;
+
+    char token[256];
+    bool done = false;
+    int n = muse_qwen_llm_read(s_turn.gen, token, sizeof(token), &done);
+    if (n < 0) {
+        qwen_turn_fail("QWEN LLM FAILED", muse_qwen_llm_error());
+        return;
+    }
+    if (n > 0) {
+        mark(M_TEXT);
+        if (!append_text(m, token)) return;
+        show_reply_start(m);
+#if CONFIG_HOMEHUB_LED_BACKEND_EASYINPUT_V2
+        if (!s_turn.briefing && !s_turn.text && m.tts == TTS_NONE && s_turn.texts) {
+            const char *p = s_turn.texts + 0 * TEXT_MAX;
+            size_t len = strlen(p);
+            bool punct = false;
+            for (size_t k = 0; k < len; ++k) {
+                bool is_punct = (p[k] == '\n' || p[k] == '.' || p[k] == '!' || p[k] == '?' || p[k] == ':' || p[k] == ',' ||
+                    (k + 3 <= len && (!strncmp(p + k, "。", 3) || !strncmp(p + k, "！", 3) ||
+                                     !strncmp(p + k, "？", 3) || !strncmp(p + k, "；", 3) ||
+                                     !strncmp(p + k, "，", 3) || !strncmp(p + k, "：", 3) ||
+                                     !strncmp(p + k, "、", 3))));
+                if (is_punct && k >= 6) { punct = true; break; }
+            }
+            if (!punct && len >= 36) punct = true;
+            if (punct) {
+                m.tts = TTS_QUEUED;
+                ESP_LOGI(TAG, "streaming first sentence ready: %u bytes, queueing TTS early", (unsigned)len);
+                start_tts();
+            }
+        }
+#endif
+    }
+    if (done) {
+        message_done(0, nullptr);
+    }
+}
+#endif
+
+static void start_tts(void);
+
 static void on_event(cJSON *line)
 {
     if (strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(line, "type")) ?: "", "event") != 0) {
@@ -1778,6 +1879,28 @@ static void on_event(cJSON *line)
             mark(M_TEXT);
             if (!append_text(m, text)) return;
             show_reply_start(m);   /* ignored once the speech starts */
+#if CONFIG_HOMEHUB_LED_BACKEND_EASYINPUT_V2 && CONFIG_HOMEHUB_QWEN_TTS && !CONFIG_MUSE_ENABLED
+            if (voice_is_live && voice_is_live() && !s_turn.briefing && !s_turn.text &&
+                m.tts == TTS_NONE && s_turn.texts) {
+                const char *p = s_turn.texts + i * TEXT_MAX;
+                size_t len = strlen(p);
+                bool punct = false;
+                for (size_t k = 0; k < len; ++k) {
+                    bool is_punct = (p[k] == '\n' || p[k] == '.' || p[k] == '!' || p[k] == '?' || p[k] == ':' || p[k] == ',' ||
+                        (k + 3 <= len && (!strncmp(p + k, "。", 3) || !strncmp(p + k, "！", 3) ||
+                                         !strncmp(p + k, "？", 3) || !strncmp(p + k, "；", 3) ||
+                                         !strncmp(p + k, "，", 3) || !strncmp(p + k, "：", 3) ||
+                                         !strncmp(p + k, "、", 3))));
+                    if (is_punct && k >= 6) { punct = true; break; }
+                }
+                if (!punct && len >= 36) punct = true;
+                if (punct) {
+                    m.tts = TTS_QUEUED;
+                    ESP_LOGI(TAG, "streaming first sentence ready: %u bytes, queueing TTS early", (unsigned)len);
+                    start_tts();
+                }
+            }
+#endif
         }
     } else if (done || full) {
         const char *text = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "display_text"));
@@ -1785,6 +1908,15 @@ static void on_event(cJSON *line)
             text = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "content"));
         }
         cJSON *ready = cJSON_GetObjectItem(payload, "display_text_ready");
+#if CONFIG_HOMEHUB_LED_BACKEND_EASYINPUT_V2 && CONFIG_HOMEHUB_QWEN_TTS && !CONFIG_MUSE_ENABLED
+        if (s_turn.briefing) {
+            const char *display = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "display_text"));
+            const char *content = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "content"));
+            ESP_LOGI(TAG, "briefing final event: msg=%s event=%s display_bytes=%u content_bytes=%u ready=%d",
+                     m.id, event, unsigned(display ? strlen(display) : 0), unsigned(content ? strlen(content) : 0),
+                     cJSON_IsFalse(ready) ? 0 : cJSON_IsTrue(ready) ? 1 : -1);
+        }
+#endif
         if (done || !cJSON_IsFalse(ready)) {
             message_done(i, text);
         }
@@ -1912,9 +2044,19 @@ static void decode(void)
         return;
     }
 #if CONFIG_HOMEHUB_QWEN_TTS
+    // 合成后端随回复来源固定：Muse 回复沿用原接口，实时对话使用 WebSocket。
+    const bool realtime = !strcmp(s_turn.msgs[s_turn.tts_msg].id, "qwen_live_1");
     if (!s_qwen_requested) {
         msg_t &m = s_turn.msgs[s_turn.tts_msg];
         char *begin = s_turn.texts + s_turn.tts_msg * TEXT_MAX + m.tts_offset;
+        if (!*begin) {
+            if (m.done) {
+                m.pcm_frames = s_turn.pcm_out - m.pcm_start;
+                m.tts = TTS_FINISHED;
+                s_turn.tts_msg = -1;
+            }
+            return;
+        }
         // 每次至多200个字符，优先在句末切分；一段播完就释放/缓存，再合成下一段。
         char *end = begin;
         char *sentence = nullptr;
@@ -1922,25 +2064,38 @@ static void decode(void)
         while (*end) {
             if ((uint8_t(*end) & 0xc0) != 0x80 && chars++ == 200) break;
             ++end;
-            if (chars >= 80 && (*end == '\n' || *end == '.' || *end == '!' || *end == '?' ||
+            if (chars >= (realtime ? 2u : 80u) && (*end == '\n' || *end == '.' || *end == '!' || *end == '?' ||
+                (realtime && (*end == ':' || *end == ',' || !strncmp(end, "；", 3) ||
+                    !strncmp(end, "，", 3) || !strncmp(end, "：", 3) || !strncmp(end, "、", 3))) ||
                 !strncmp(end, "。", 3) || !strncmp(end, "！", 3) || !strncmp(end, "？", 3)))
                 sentence = end + (uint8_t(*end) < 128 ? 1 : 3);
+            else if (realtime && chars >= 20 && !sentence)
+                sentence = end;
         }
-        if (*end && sentence) end = sentence;
+        if (realtime && !m.done && !sentence && chars < 20) {
+            return;
+        }
+        if (sentence && (realtime || *end)) end = sentence;
         char saved = *end;
         *end = 0;
-        s_qwen_requested = muse_qwen_tts_start(begin, s_turn.gen);
+        s_qwen_requested = realtime ? muse_qwen_tts_stream_start(begin, s_turn.gen)
+                                    : muse_qwen_tts_start(begin, s_turn.gen);
         *end = saved;
         if (s_qwen_requested) {
             m.tts_offset += end - begin;
             s_turn.last_event_us = now_us();
-            ESP_LOGI(TAG, "Qwen speech segment queued: %u bytes", (unsigned)(end - begin));
+            ESP_LOGI(TAG, "Qwen speech segment queued: %u bytes backend=%s",
+                     (unsigned)(end - begin), realtime ? "realtime_ws" : "http");
         }
         return;
     }
     if (!s_qwen_pcm) {
-        int result = muse_qwen_tts_result(s_turn.gen, &s_qwen_pcm, &s_qwen_frames);
-        if (result < 0) { qwen_turn_fail("QWEN TTS FAILED", muse_qwen_tts_error()); return; }
+        int result = realtime ? muse_qwen_tts_stream_result(s_turn.gen, &s_qwen_pcm, &s_qwen_frames)
+                              : muse_qwen_tts_result(s_turn.gen, &s_qwen_pcm, &s_qwen_frames);
+        if (result < 0) {
+            qwen_turn_fail("QWEN TTS FAILED", realtime ? muse_qwen_tts_stream_error() : muse_qwen_tts_error());
+            return;
+        }
         if (!result) return;
         s_qwen_position = 0;
         resampler_init(&s_turn.down, 24000, MIC_RATE);
@@ -1968,7 +2123,7 @@ static void decode(void)
     }
     if (s_qwen_position == s_qwen_frames) {
         msg_t &m = s_turn.msgs[s_turn.tts_msg];
-        if (!s_turn.texts[s_turn.tts_msg * TEXT_MAX + m.tts_offset]) {
+        if (m.done && !s_turn.texts[s_turn.tts_msg * TEXT_MAX + m.tts_offset]) {
             m.pcm_frames = s_turn.pcm_out - m.pcm_start;
             m.tts = TTS_FINISHED;
             s_turn.tts_msg = -1;
@@ -2312,6 +2467,9 @@ static bool poll_socket(void)
 static void drop_connection(const char *why)
 {
     bool in_turn = s_turn.phase != P_IDLE;
+#if CONFIG_HOMEHUB_QWEN_TTS
+    if (voice_is_live && voice_is_live()) in_turn = false;
+#endif
     disconnect(why);
     s_auto_next_us = now_us() + s_auto_backoff_us;
     if (in_turn) {
@@ -2451,25 +2609,34 @@ static void hatch_task(void *arg)
             continue;
         }
         if (s_turn.phase == P_WAIT_REPLY) {
+#if CONFIG_HOMEHUB_QWEN_TTS
+            poll_qwen_llm();
+#endif
             start_tts();
             decode();
         }
-        if (!s_connected) {
+        bool live_turn = false;
+#if CONFIG_HOMEHUB_QWEN_TTS
+        if (s_turn.nmsgs > 0 && !strcmp(s_turn.msgs[0].id, "qwen_live_1")) live_turn = true;
+#endif
+        if (!s_connected && !live_turn) {
             continue;
         }
         check_turn();
 
-        int64_t t = now_us();
-        if (t - s_conn.last_rx_us > DEAD_US) {
-            drop_connection("server went quiet");
-        } else if (s_turn.phase == P_IDLE && t - s_conn.last_use_us > IDLE_CLOSE_US) {
-            disconnect("idle");
-            muse_hatch_report(MUSE_HATCH_UNTESTED, "");
-            s_auto_next_us = INT64_MAX;   /* the next turn connects */
-        } else if (t - s_conn.last_ping_us > PING_US) {
-            s_conn.last_ping_us = t;
-            if (!ws_send_ping(s_conn.tls)) {
-                drop_connection("ping failed");
+        if (s_connected) {
+            int64_t t = now_us();
+            if (t - s_conn.last_rx_us > DEAD_US) {
+                drop_connection("server went quiet");
+            } else if (s_turn.phase == P_IDLE && t - s_conn.last_use_us > IDLE_CLOSE_US) {
+                disconnect("idle");
+                muse_hatch_report(MUSE_HATCH_UNTESTED, "");
+                s_auto_next_us = INT64_MAX;   /* the next turn connects */
+            } else if (t - s_conn.last_ping_us > PING_US) {
+                s_conn.last_ping_us = t;
+                if (!ws_send_ping(s_conn.tls)) {
+                    drop_connection("ping failed");
+                }
             }
         }
     }

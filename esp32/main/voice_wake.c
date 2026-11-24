@@ -29,7 +29,7 @@ static TaskHandle_t s_feed_task;
 static int16_t *s_feed_pcm, *s_read_pcm;
 static int s_feed_frames, s_read_capacity;
 static size_t s_read_frames, s_read_position;
-static bool s_read_speech, s_active, s_wait_gap, s_speech_started;
+static bool s_read_speech, s_active, s_followup, s_wait_gap, s_speech_started;
 static atomic_bool s_enabled;
 static atomic_int s_error;
 
@@ -155,7 +155,11 @@ esp_err_t voice_wake_init(void) {
 }
 
 esp_err_t voice_wake_start(void) {
-    if (s_active) return voice_wake_error();
+    if (s_active && !s_followup) return voice_wake_error();
+    if (s_active) {
+        esp_err_t stop_err = voice_wake_stop();
+        if (stop_err != ESP_OK) return stop_err;
+    }
     if (!s_data) return ESP_ERR_INVALID_STATE;
     s_afe->reset_buffer(s_data);
     s_afe->reset_vad(s_data);
@@ -166,9 +170,32 @@ esp_err_t voice_wake_start(void) {
     esp_err_t err = voice_board_mic_start();
     if (err != ESP_OK) return err;
     s_active = true;
+    s_followup = false;
     atomic_store(&s_enabled, true);
     led_status_set_wake_listening(true);
     ESP_LOGI(TAG, "listening locally");
+    return ESP_OK;
+}
+
+esp_err_t voice_wake_start_followup(void) {
+    if (s_active && s_followup) return voice_wake_error();
+    if (s_active) {
+        esp_err_t stop_err = voice_wake_stop();
+        if (stop_err != ESP_OK) return stop_err;
+    }
+    if (!s_data) return ESP_ERR_INVALID_STATE;
+    s_afe->reset_buffer(s_data);
+    s_afe->reset_vad(s_data);
+    s_afe->disable_wakenet(s_data);
+    s_read_frames = s_read_position = 0;
+    s_speech_started = s_wait_gap = false;
+    atomic_store(&s_error, ESP_OK);
+    esp_err_t err = voice_board_mic_start();
+    if (err != ESP_OK) return err;
+    s_active = true;
+    s_followup = true;
+    atomic_store(&s_enabled, true);
+    ESP_LOGI(TAG, "followup listening locally (VAD only)");
     return ESP_OK;
 }
 
@@ -183,6 +210,7 @@ esp_err_t voice_wake_stop(void) {
     }
     voice_board_mic_stop();
     s_active = false;
+    s_followup = false;
     s_read_frames = s_read_position = 0;
     s_afe->reset_buffer(s_data);
     xSemaphoreGive(s_feed_lock);
@@ -196,7 +224,7 @@ esp_err_t voice_wake_stop(void) {
 }
 
 bool voice_wake_poll(void) {
-    if (!s_active || voice_wake_error() != ESP_OK) return false;
+    if (!s_active || s_followup || voice_wake_error() != ESP_OK) return false;
     afe_fetch_result_t *res = s_afe->fetch_with_delay(s_data, pdMS_TO_TICKS(FETCH_WAIT_MS));
     if (!res || res->ret_value != ESP_OK) return false;
     if (res->wakeup_state != WAKENET_DETECTED) return false;
@@ -206,6 +234,33 @@ bool voice_wake_poll(void) {
     s_wait_gap = true;
     s_speech_started = false;
     ESP_LOGI(TAG, "wake detected; automatic recording");
+    return true;
+}
+
+bool voice_wake_poll_followup(void) {
+    if (!s_active || !s_followup || voice_wake_error() != ESP_OK) return false;
+    afe_fetch_result_t *res = s_afe->fetch_with_delay(s_data, pdMS_TO_TICKS(FETCH_WAIT_MS));
+    if (!res || res->ret_value != ESP_OK || res->data_size <= 0) return false;
+    if (res->vad_state != VAD_SPEECH) return false;
+    if (!res->data || res->vad_cache_size < 0) {
+        atomic_store(&s_error, ESP_ERR_INVALID_SIZE);
+        return false;
+    }
+    size_t cache = (size_t)res->vad_cache_size;
+    size_t bytes = (size_t)res->data_size;
+    if (((bytes | cache) & 1) || (cache && !res->vad_cache) || cache > 8192 ||
+        bytes + cache > (size_t)s_read_capacity * sizeof(int16_t)) {
+        atomic_store(&s_error, ESP_ERR_INVALID_SIZE);
+        return false;
+    }
+    if (cache) memcpy(s_read_pcm, res->vad_cache, cache);
+    memcpy((uint8_t *)s_read_pcm + cache, res->data, bytes);
+    s_read_frames = (cache + bytes) / sizeof(int16_t);
+    s_read_position = 0;
+    s_read_speech = true;
+    s_speech_started = true;
+    s_wait_gap = false;
+    ESP_LOGI(TAG, "followup speech detected; cache=%u bytes=%u", (unsigned)cache, (unsigned)bytes);
     return true;
 }
 

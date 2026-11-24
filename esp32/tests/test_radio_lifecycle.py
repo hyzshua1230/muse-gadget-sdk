@@ -79,6 +79,298 @@ class RadioOwnership(unittest.TestCase):
         self.assertIn('load_station()', init)
         self.assertNotIn('set_enabled(true)', init)
 
+    def test_followup_window_admission_and_radio_coexistence(self):
+        reply_fn = self.voice[self.voice.index('static bool reply('):self.voice.index('static bool run_story(')]
+        self.assertIn('s_followup_ready = true;', reply_fn)
+        self.assertIn('played > 0 && !cancelled()', reply_fn)
+        turn_fn = self.voice[self.voice.index('static bool run_turn('):self.voice.index('static bool on_press(')]
+        self.assertIn('s_followup_ready = false;', turn_fn)
+        task = self.voice[self.voice.index('static void voice_task('):]
+        followup = block(task, 'if (talk && s_followup_ready')
+        self.assertIn('!radio_enabled()', followup)
+        self.assertIn('!easyinput_board_muted()', followup)
+        self.assertIn('!atomic_load(&s_paused)', followup)
+        self.assertIn('voice_player_wait(0)', followup)
+        self.assertIn('vTaskDelay(pdMS_TO_TICKS(FOLLOWUP_SETTLE_MS))', followup)
+        self.assertIn('LED_VOICE_FOLLOWUP', followup)
+        self.assertIn('s_wake_greet = !followup_active;', task)
+        self.assertIn('unsigned listen_epoch = followup_active ? followup_epoch : atomic_load(&s_cancel_epoch);', task)
+        self.assertIn('atomic_load(&s_cancel_epoch) != listen_epoch', task)
+        self.assertIn('(followup_active && esp_timer_get_time() >= listen_deadline)', task)
+        self.assertIn('evt = (voice_event_t){.kind = EVT_PRESS, .cancel_epoch = listen_epoch};', task)
+        self.assertLess(turn_fn.index('voice_wake_stop()'), turn_fn.index('led_status_set_voice(LED_VOICE_GREETING)'))
+        self.assertLess(turn_fn.index('led_status_set_voice(LED_VOICE_GREETING)'), turn_fn.index('play_local_cue(voice_greet_start'))
+        self.assertLess(turn_fn.index('play_local_cue(voice_greet_start'), turn_fn.index('voice_wake_start_followup()'))
+        self.assertLess(turn_fn.index('voice_wake_start_followup()'), turn_fn.index('led_status_set_voice(LED_VOICE_LISTENING)'))
+        self.assertLess(turn_fn.index('voice_wake_start_followup()'), turn_fn.index('muse_hatch_turn_begin()'))
+        self.assertIn('if (heard && !done && !cue_played && played == 0 && !voice_player_started() && !n &&', reply_fn)
+        self.assertIn('THINKING_CUE_DELAY_MS', reply_fn)
+        self.assertIn('play_local_cue(voice_thinking_start, voice_thinking_end, pcm, &pending_n)', reply_fn)
+        self.assertIn('play_local_cue(voice_submitting_start, voice_submitting_end, pcm, &pending_n)', reply_fn)
+
+    def test_followup_vad_cache_handoff_and_exit_commands(self):
+        cc = shlex.split(os.environ.get('CC', 'cc'))
+        if not cc or shutil.which(cc[0]) is None:
+            self.skipTest('主机C编译器不可用，追问音频交接测试未验证')
+        wake_src = (ROOT / 'main/voice_wake.c').read_text(encoding='utf-8')
+        poll_followup = block(wake_src, 'bool voice_wake_poll_followup(')
+        read_fn = block(wake_src, 'size_t voice_wake_read(')
+        cmd_fn = block(self.radio, 'bool radio_voice_command(')
+        fail_cue_fn = block(self.voice, 'static bool fail_local_cue(')
+        play_cue_fn = block(self.voice, 'static int play_local_cue(')
+        claim_slice = self.voice[
+            self.voice.index('unsigned listen_epoch = followup_active'):
+            self.voice.index('evt = (voice_event_t){.kind = EVT_PRESS, .cancel_epoch = listen_epoch};') +
+            len('evt = (voice_event_t){.kind = EVT_PRESS, .cancel_epoch = listen_epoch};')
+        ]
+        harness = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <string.h>
+#include <stdatomic.h>
+typedef int esp_err_t;
+#define ESP_OK 0
+#define ESP_ERR_INVALID_SIZE -1
+#define FETCH_WAIT_MS 100
+#define VAD_SILENCE 0
+#define VAD_SPEECH 1
+#define REPLY_CHUNK 320
+#define CONFIG_HOMEHUB_RADIO 1
+#define pdMS_TO_TICKS(ms) (ms)
+#define ESP_LOGI(...) ((void)0)
+#define VOICE_DIAG_STAGE(x) ((void)0)
+#define portENTER_CRITICAL(lock) ((void)0)
+#define portEXIT_CRITICAL(lock) ((void)0)
+#define STATION_COUNT 12
+enum {
+    CUE_OK = 0,
+    CUE_INTERRUPTED = 1,
+    CUE_CANCELLED = -1,
+    CUE_ERR_QUEUE = -2,
+    CUE_ERR_STOP_TIMEOUT = -3,
+    CUE_ERR_OUTPUT = -4,
+};
+typedef enum { EVT_PRESS, EVT_RELEASE } voice_evt_t;
+typedef struct { voice_evt_t kind; unsigned cancel_epoch; } voice_event_t;
+typedef enum { LED_VOICE_IDLE } led_voice_t;
+static int64_t now;
+static int64_t esp_timer_get_time(void) { return now; }
+typedef struct {
+    int ret_value;
+    int vad_state;
+    int vad_cache_size;
+    int data_size;
+    int16_t *vad_cache;
+    int16_t *data;
+} afe_fetch_result_t;
+typedef struct esp_afe_sr_data_t esp_afe_sr_data_t;
+typedef struct {
+    afe_fetch_result_t *(*fetch_with_delay)(esp_afe_sr_data_t *, unsigned);
+} esp_afe_sr_iface_t;
+static afe_fetch_result_t fake_res;
+static bool cancel_during_fetch;
+static int64_t advance_during_fetch;
+static atomic_uint s_cancel_epoch;
+static afe_fetch_result_t *fake_fetch(esp_afe_sr_data_t *d, unsigned t) {
+    (void)d; (void)t;
+    if (cancel_during_fetch) atomic_fetch_add(&s_cancel_epoch, 1);
+    now += advance_during_fetch;
+    return &fake_res;
+}
+static const esp_afe_sr_iface_t fake_afe = {.fetch_with_delay = fake_fetch};
+static const esp_afe_sr_iface_t *s_afe = &fake_afe;
+static esp_afe_sr_data_t *s_data = (esp_afe_sr_data_t *)1;
+static int16_t pcm_buf[4096 + 512];
+static int16_t *s_read_pcm = pcm_buf;
+static int s_read_capacity = 4096 + 512;
+static size_t s_read_frames, s_read_position;
+static bool s_read_speech, s_active, s_followup, s_wait_gap, s_speech_started;
+static atomic_int s_error, s_voice_diag_error;
+static atomic_bool s_paused, s_busy;
+static bool s_auto_record, s_wake_greet;
+static void *s_events;
+static unsigned fake_queued;
+static bool fake_muted, fake_ready = true;
+static esp_err_t voice_wake_error(void) { return atomic_load(&s_error); }
+static struct { bool ready, enabled; int station; } s = {.ready = true};
+static void set_enabled(bool en) { s.enabled = en; }
+static void radio_next(void) { s.station = (s.station + 1) % STATION_COUNT; }
+static void select_station_locked(int st) { s.station = st; }
+static bool radio_enabled(void) { return s.enabled; }
+static bool easyinput_board_muted(void) { return fake_muted; }
+static bool muse_hatch_ready(void) { return fake_ready; }
+static unsigned uxQueueMessagesWaiting(void *q) { (void)q; return fake_queued; }
+static void vTaskSuspend(void *t) { (void)t; }
+static int wake_stops, idle_sets;
+static esp_err_t voice_wake_start(void) { s_active = true; s_followup = false; return ESP_OK; }
+static esp_err_t voice_wake_start_followup(void) { s_active = true; s_followup = true; return ESP_OK; }
+static esp_err_t voice_wake_stop(void) { ++wake_stops; s_active = false; s_followup = false; return ESP_OK; }
+static bool voice_wake_poll(void) { return false; }
+static void voice_live_exit(void) {}
+static void led_status_set_voice(led_voice_t v) { if (v == LED_VOICE_IDLE) ++idle_sets; }
+static const char *last_fail;
+static bool fail(const char *why) { last_fail = why; return false; }
+static bool fake_cancelled, fake_pressed;
+static bool cancelled(void) { return fake_cancelled; }
+static bool pressed_again(unsigned w) { (void)w; return fake_pressed; }
+static int player_begins, player_stops, player_ends, wait_calls;
+static esp_err_t fake_write_err, fake_out_err;
+static bool fake_wait_timeout;
+static size_t fake_reply_avail, fake_reply_on_wait;
+static void voice_player_begin(void) { ++player_begins; }
+static void voice_player_stop(void) { ++player_stops; }
+static void voice_player_end(void) { ++player_ends; }
+static esp_err_t voice_player_write(const int16_t *p, size_t n) { (void)p; (void)n; return fake_write_err; }
+static esp_err_t voice_player_error(void) { return fake_out_err; }
+static bool voice_player_wait(int ms) {
+    if (ms == 1000) return !fake_wait_timeout;
+    ++wait_calls;
+    if (fake_reply_on_wait && wait_calls == 1) {
+        fake_reply_avail = fake_reply_on_wait;
+        return false;
+    }
+    return wait_calls >= 2;
+}
+static size_t muse_hatch_turn_read(int16_t *pcm, size_t cap, int wait_ms) {
+    (void)cap; (void)wait_ms;
+    if (!fake_reply_avail) return 0;
+    size_t n = fake_reply_avail;
+    fake_reply_avail = 0;
+    for (size_t i = 0; i < n; ++i) pcm[i] = (int16_t)(1000 + i);
+    return n;
+}
+'''
+        harness += poll_followup + '\n' + read_fn + '\n' + cmd_fn + '\n' + fail_cue_fn + '\n' + play_cue_fn + '\n'
+        harness += 'static bool run_claim_step(bool followup_active, unsigned followup_epoch, int64_t *followup_until_ptr, voice_event_t *evt_out) {\n'
+        harness += '    int64_t followup_until = *followup_until_ptr;\n    voice_event_t evt = {0};\n    for (int iter = 0; iter < 1; ++iter) {\n'
+        harness += claim_slice + '\n        *followup_until_ptr = followup_until; *evt_out = evt; return true;\n    }\n'
+        harness += '    *followup_until_ptr = followup_until; return false;\n}\n'
+        harness += r'''
+int main(void) {
+    int16_t cache_samples[4] = {10, 20, 30, 40};
+    int16_t first_chunk[3] = {50, 60, 70};
+    int16_t second_chunk[2] = {80, 90};
+    s_active = true; s_followup = true; s_wait_gap = true; s_speech_started = false;
+    fake_res = (afe_fetch_result_t){.ret_value = ESP_OK, .vad_state = VAD_SILENCE, .data_size = 6, .data = first_chunk};
+    assert(!voice_wake_poll_followup());
+    fake_res = (afe_fetch_result_t){
+        .ret_value = ESP_OK, .vad_state = VAD_SPEECH,
+        .vad_cache_size = sizeof(cache_samples), .vad_cache = cache_samples,
+        .data_size = sizeof(first_chunk), .data = first_chunk,
+    };
+    assert(voice_wake_poll_followup());
+    assert(!s_wait_gap && s_speech_started && s_read_frames == 7 && s_read_position == 0);
+    int16_t out[16] = {0};
+    bool speech = false; int peak = 0;
+    // 第一次读取消费预缓存+首帧前5个采样，不触发新的AFE fetch。
+    assert(voice_wake_read(out, 5, &speech, &peak) == 5);
+    assert(speech && peak == 50);
+    for (int i = 0; i < 5; ++i) assert(out[i] == (i + 1) * 10);
+    // 第二次读取消费剩余2个采样。
+    assert(voice_wake_read(out, 5, &speech, &peak) == 2);
+    assert(speech && out[0] == 60 && out[1] == 70);
+    // 第三次读取无缝衔接后续实时帧，且不再重复拼接vad_cache。
+    fake_res = (afe_fetch_result_t){
+        .ret_value = ESP_OK, .vad_state = VAD_SPEECH,
+        .vad_cache_size = sizeof(cache_samples), .vad_cache = cache_samples,
+        .data_size = sizeof(second_chunk), .data = second_chunk,
+    };
+    assert(voice_wake_read(out, 5, &speech, &peak) == 2);
+    assert(speech && out[0] == 80 && out[1] == 90 && peak == 90);
+
+    // 唤醒问候结束后开启voice_wake_start_followup()：用户看到蓝灯后直接开口，首字由vad_cache完整保留。
+    s_active = true; s_followup = true; s_wait_gap = false; s_speech_started = false;
+    s_read_frames = s_read_position = 0;
+    fake_res = (afe_fetch_result_t){
+        .ret_value = ESP_OK, .vad_state = VAD_SPEECH,
+        .vad_cache_size = sizeof(cache_samples), .vad_cache = cache_samples,
+        .data_size = sizeof(first_chunk), .data = first_chunk,
+    };
+    assert(voice_wake_read(out, 7, &speech, &peak) == 7);
+    assert(speech && s_speech_started);
+    for (int i = 0; i < 7; ++i) assert(out[i] == (i + 1) * 10);
+
+    // [P1] 阻塞读取期间按 S4 (s_cancel_epoch 变化) 不得启动 ASR 或抢占 s_busy。
+    atomic_store(&s_cancel_epoch, 10);
+    atomic_store(&s_busy, false);
+    now = 1000;
+    int64_t until = 9000;
+    voice_event_t evt = {0};
+    cancel_during_fetch = true;
+    advance_during_fetch = 50;
+    wake_stops = idle_sets = 0;
+    assert(!run_claim_step(true, 10, &until, &evt));
+    assert(!atomic_load(&s_busy) && until == 0 && wake_stops == 1 && idle_sets == 1);
+
+    // [P1] 阻塞读取期间追问窗口恰好到期，不得启动 ASR。
+    cancel_during_fetch = false;
+    advance_during_fetch = 100;
+    now = 8950;
+    until = 9000;
+    unsigned ep = atomic_load(&s_cancel_epoch);
+    wake_stops = idle_sets = 0;
+    assert(!run_claim_step(true, ep, &until, &evt));
+    assert(!atomic_load(&s_busy) && until == 0 && wake_stops == 1 && idle_sets == 1);
+
+    // 正常未过期且未取消：成功接管，且 evt.cancel_epoch 沿用原窗口代次。
+    now = 2000;
+    until = 9000;
+    advance_during_fetch = 50;
+    assert(run_claim_step(true, ep, &until, &evt));
+    assert(atomic_load(&s_busy) && s_auto_record && !s_wake_greet && evt.cancel_epoch == ep);
+    atomic_store(&s_busy, false);
+
+    // [P2] 本地提示音写入失败、停止超时、输出错误均返回明确负错误码并进入 fail_local_cue。
+    int16_t cue_pcm[4] = {1000, -1000, 1000, -1000};
+    const uint8_t *cs = (const uint8_t *)cue_pcm, *ce = (const uint8_t *)(cue_pcm + 4);
+    int16_t first_pcm[REPLY_CHUNK] = {0};
+    size_t first_n = 0;
+    fake_write_err = -1;
+    int rc = play_local_cue(cs, ce, NULL, NULL);
+    assert(rc == CUE_ERR_QUEUE);
+    fail_local_cue(rc); assert(!strcmp(last_fail, "SPEAKER QUEUE FAILED"));
+    fake_wait_timeout = true;
+    rc = play_local_cue(cs, ce, NULL, NULL);
+    assert(rc == CUE_ERR_STOP_TIMEOUT);
+    fail_local_cue(rc); assert(!strcmp(last_fail, "SPEAKER STOP TIMEOUT"));
+    fake_wait_timeout = false; fake_write_err = ESP_OK; fake_out_err = -1;
+    wait_calls = 0;
+    rc = play_local_cue(cs, ce, NULL, NULL);
+    assert(rc == CUE_ERR_OUTPUT);
+    fail_local_cue(rc); assert(!strcmp(last_fail, "SPEAKER OUTPUT FAILED"));
+    fake_out_err = ESP_OK;
+
+    // [P2] 真实回复音频已可读时不启动提示音播放器；播报途中到达时立即提前停止提示音并保留首包音频。
+    player_begins = player_stops = wait_calls = 0;
+    fake_reply_avail = 6;
+    rc = play_local_cue(cs, ce, first_pcm, &first_n);
+    assert(rc == CUE_OK && first_n == 6 && player_begins == 0 && first_pcm[0] == 1000 && first_pcm[5] == 1005);
+
+    player_begins = player_stops = wait_calls = 0;
+    fake_reply_on_wait = 4;
+    rc = play_local_cue(cs, ce, first_pcm, &first_n);
+    assert(rc == CUE_OK && first_n == 4 && player_begins == 1 && player_stops == 1 && first_pcm[0] == 1000 && first_pcm[3] == 1003);
+    fake_reply_on_wait = 0;
+
+    // 本地退出追问口令不得开启或改变电台状态。
+    assert(radio_voice_command("再见。") && !s.enabled);
+    assert(radio_voice_command("不用了！") && !s.enabled);
+    assert(radio_voice_command("退下") && !s.enabled);
+    assert(radio_voice_command("没事了，") && !s.enabled);
+    assert(radio_voice_command("结束对话") && !s.enabled);
+    assert(!radio_voice_command("再见面的时间是几点") && !s.enabled);
+    return 0;
+}
+'''
+        out = Path(tempfile.mkdtemp(prefix='followup-handoff-', dir=ROOT / 'tmp/easyinput'))
+        cfile, exe = out / 'followup.c', out / 'followup.exe'
+        cfile.write_text(harness, encoding='utf-8')
+        subprocess.run(cc + ['-std=c11', '-Wall', '-Werror', str(cfile), '-o', str(exe)],
+                       check=True, capture_output=True, text=True)
+        subprocess.run([str(exe)], check=True, capture_output=True, timeout=10)
+
 
 class RadioState(unittest.TestCase):
     def test_station_prompt_assets_cover_all_stations(self):
@@ -266,6 +558,8 @@ int main(void) {
             "static void select_station_locked(", "static void set_enabled(",
             "void radio_toggle(", "void radio_next(", "void radio_select_mode(",
             "bool radio_select_steps(", "bool radio_select_confirm(", "bool radio_pause(",
+            "void radio_timer_mode(", "static bool timer_editing(", "int radio_timer_candidate(",
+            "bool radio_timer_steps(", "bool radio_timer_confirm(", "static void start_timer_after_output(",
             "static bool current(unsigned epoch) {",
         ))
         harness = r'''
@@ -277,6 +571,8 @@ int main(void) {
 #define portEXIT_CRITICAL(lock) ((void)0)
 #define pdMS_TO_TICKS(ms) (ms)
 #define STATION_COUNT 12
+#define MINUTE_US 60000000LL
+#define TIMER_EDIT_US 8000000LL
 static int64_t now;
 static bool release_output;
 static int64_t esp_timer_get_time(void) { return now; }
@@ -332,6 +628,35 @@ int main(void) {
     assert(!radio_enabled());
     radio_toggle();
     assert(s.deadline == 0 && current(s.epoch));
+    radio_timer_mode();
+    assert(radio_timer_candidate() == 60);
+    assert(radio_timer_steps(100) && radio_timer_candidate() == 90);
+    assert(radio_timer_confirm() && s.deadline == 0);
+    start_timer_after_output(s.epoch - 1);
+    assert(s.deadline == 0);
+    start_timer_after_output(s.epoch);
+    assert(s.deadline == now + 90 * MINUTE_US);
+    radio_get_telemetry(&tel);
+    assert(tel.remain_min == 90);
+    radio_timer_mode();
+    assert(radio_timer_steps(-100) && radio_timer_candidate() == 5);
+    deadline = s.deadline;
+    now += TIMER_EDIT_US;
+    assert(!radio_timer_confirm() && s.deadline == deadline);
+    radio_timer_mode();
+    assert(radio_timer_steps(-100) && radio_timer_confirm());
+    assert(s.deadline == now + 5 * MINUTE_US);
+    radio_timer_mode();
+    assert(radio_pause(true) && radio_timer_candidate() == 0);
+    assert(!radio_timer_confirm());
+    assert(radio_pause(false));
+    now = s.deadline;
+    radio_timer_mode();
+    assert(radio_timer_candidate() == 0 && !current(s.epoch));
+    radio_toggle();
+    radio_toggle();
+    radio_timer_mode();
+    assert(radio_timer_candidate() == 60);
     return 0;
 }
 '''

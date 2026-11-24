@@ -22,6 +22,15 @@ class NetworkFeedbackTest(unittest.TestCase):
                     self.assertEqual(pcm, path.with_suffix('.pcm').read_bytes())
                     self.assertLess(len(pcm), 8 * 32000)
                     self.assertGreater(len(pcm), 16000)
+        for name in ('greet', 'thinking', 'submitting'):
+            with self.subTest(voice_asset=name):
+                path = ROOT / 'main/voice_assets' / name
+                with wave.open(str(path.with_suffix('.wav')), 'rb') as f:
+                    self.assertEqual((f.getframerate(), f.getnchannels(), f.getsampwidth()), (16000, 1, 2))
+                    pcm = f.readframes(f.getnframes())
+                    self.assertEqual(pcm, path.with_suffix('.pcm').read_bytes())
+                    self.assertLess(len(pcm), 4 * 32000)
+                    self.assertGreater(len(pcm), 8000)
 
     def test_notices_use_existing_player_and_guard_audio(self):
         voice = (ROOT / 'main/voice.c').read_text(encoding='utf-8')

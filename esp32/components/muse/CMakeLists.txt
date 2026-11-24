@@ -111,7 +111,7 @@ elseif(CONFIG_HOMEHUB_VOICE)
 endif()
 
 if(CONFIG_HOMEHUB_QWEN_TTS)
-    list(APPEND srcs "muse_qwen_tts.cpp")
+    list(APPEND srcs "muse_qwen_tts.cpp" "muse_qwen_tts_stream.cpp" "muse_qwen_llm.cpp")
 endif()
 if(CONFIG_HOMEHUB_QWEN_ASR)
     list(APPEND srcs "muse_qwen_asr.cpp")

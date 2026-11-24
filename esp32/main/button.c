@@ -103,6 +103,7 @@ static void button_task(void *arg) {
             else if (i == 5) {
                 if (pressed) s6_start = now;
                 else if (now-s6_start < SHORT_PRESS_MAX_MS*1000LL) radio_toggle();
+                else radio_timer_mode();
             }
             else if (i == 6) {
                 if (pressed) s7_start = now;

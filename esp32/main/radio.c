@@ -16,13 +16,15 @@
 #include "freertos/stream_buffer.h"
 #include "minimp3.h"
 #include "voice_board.h"
+#include "voice.h"
 #include "led_status.h"
 #include "config_store.h"
 
 #define INPUT_BYTES 16384
 // 本工具链的MP3解码函数单独占用16608字节栈，另留调用链和运行余量。
 #define RADIO_STACK_BYTES (32 * 1024)
-#define SESSION_US (60LL * 60 * 1000000)
+#define MINUTE_US 60000000LL
+#define TIMER_EDIT_US 8000000LL
 #define FADE_US (5LL * 60 * 1000000)
 static const char *TAG = "radio";
 static const char *urls[12][2] = {
@@ -48,6 +50,8 @@ typedef struct {
     unsigned epoch, preview;
     int station, candidate, saved_station, bitrate_kbps, vu_level;
     int64_t deadline, select_until, preview_at, save_at, vu_decay_at;
+    int timer_min, timer_candidate;
+    int64_t timer_edit_until;
 } state_t;
 static state_t s;
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
@@ -69,15 +73,10 @@ void radio_get_telemetry(radio_telemetry_t *out) {
     bool active = (st.enabled && !st.blocked) || selecting;
     int idx = selecting ? st.candidate : st.station;
     if (idx < 0 || idx >= STATION_COUNT) idx = 0;
-    int remain = 60;
+    int remain = st.timer_min ? st.timer_min : 60;
     if (st.enabled && st.deadline > 0) {
         int64_t left_us = st.deadline - now;
-        if (left_us <= 0) remain = 1;
-        else {
-            remain = (int)((left_us + 59999999LL) / 60000000LL);
-            if (remain < 1) remain = 1;
-            if (remain > 60) remain = 60;
-        }
+        remain = left_us > 0 ? (int)((left_us + MINUTE_US - 1) / MINUTE_US) : 0;
     }
     int vu = (st.enabled && !st.blocked && st.output) ? st.vu_level : 0;
     if (vu < 0) vu = 0;
@@ -99,7 +98,8 @@ static void select_station_locked(int station) {
         s.station = station;
         s.save_at = esp_timer_get_time() + 2000000;
     }
-    ++s.epoch; s.selecting = false; s.bitrate_kbps = 0; s.vu_level = 0;
+    ++s.epoch; s.selecting = false; s.timer_edit_until = 0;
+    s.bitrate_kbps = 0; s.vu_level = 0;
 }
 static int load_station(void) {
     char value[4];
@@ -135,7 +135,7 @@ static void set_enabled(bool enabled) {
     if (s.ready && s.enabled != enabled) {
         s.enabled = enabled; ++s.epoch; s.selecting = false;
         s.bitrate_kbps = 0; s.vu_level = 0;
-        if (enabled) s.deadline = 0;
+        s.deadline = 0; s.timer_min = 0; s.timer_edit_until = 0;
     }
     portEXIT_CRITICAL(&s_lock);
 }
@@ -144,7 +144,57 @@ void radio_toggle(void) {
     if (s.ready) {
         s.enabled=!s.enabled; ++s.epoch; s.selecting=false;
         s.bitrate_kbps=0; s.vu_level=0;
-        if (s.enabled) s.deadline=0;
+        s.deadline=0; s.timer_min=0; s.timer_edit_until=0;
+    }
+    portEXIT_CRITICAL(&s_lock);
+}
+// 定时仅用于本次收听。确认更新剩余时长，首次出声前则只设定时长。
+void radio_timer_mode(void) {
+    portENTER_CRITICAL(&s_lock);
+    int64_t now = esp_timer_get_time();
+    if (s.enabled && !s.blocked && (!s.deadline || now < s.deadline)) {
+        s.selecting = false;
+        s.timer_candidate = s.timer_min ? s.timer_min : 60;
+        s.timer_edit_until = now + TIMER_EDIT_US;
+    }
+    portEXIT_CRITICAL(&s_lock);
+}
+static bool timer_editing(state_t st, int64_t now) {
+    return st.enabled && !st.blocked && now < st.timer_edit_until &&
+           (!st.deadline || now < st.deadline);
+}
+int radio_timer_candidate(void) {
+    state_t st = snapshot();
+    return timer_editing(st, esp_timer_get_time()) ? st.timer_candidate : 0;
+}
+bool radio_timer_steps(int steps) {
+    portENTER_CRITICAL(&s_lock);
+    int64_t now = esp_timer_get_time();
+    bool editing = timer_editing(s, now);
+    if (editing && steps) {
+        int64_t minutes = s.timer_candidate + (int64_t)steps * 5;
+        s.timer_candidate = minutes < 5 ? 5 : minutes > 90 ? 90 : (int)minutes;
+        s.timer_edit_until = now + TIMER_EDIT_US;
+    }
+    portEXIT_CRITICAL(&s_lock);
+    return editing;
+}
+bool radio_timer_confirm(void) {
+    portENTER_CRITICAL(&s_lock);
+    int64_t now = esp_timer_get_time();
+    bool editing = timer_editing(s, now);
+    if (editing) {
+        s.timer_min = s.timer_candidate;
+        if (s.deadline) s.deadline = now + s.timer_min * MINUTE_US;
+    }
+    s.timer_edit_until = 0;
+    portEXIT_CRITICAL(&s_lock);
+    return editing;
+}
+static void start_timer_after_output(unsigned epoch) {
+    portENTER_CRITICAL(&s_lock);
+    if (s.enabled && !s.blocked && s.epoch == epoch && !s.deadline) {
+        s.deadline = esp_timer_get_time() + (s.timer_min ? s.timer_min : 60) * MINUTE_US;
     }
     portEXIT_CRITICAL(&s_lock);
 }
@@ -156,6 +206,7 @@ void radio_next(void) {
 void radio_select_mode(void) {
     portENTER_CRITICAL(&s_lock);
     if (s.ready) {
+        s.timer_edit_until = 0;
         s.selecting = true; s.candidate = s.station;
         s.select_until = esp_timer_get_time() + 5000000;
         s.preview_at = esp_timer_get_time() + 800000; ++s.preview;
@@ -185,7 +236,7 @@ bool radio_select_confirm(void) {
 bool radio_pause(bool pause) {
     portENTER_CRITICAL(&s_lock);
     if (s.blocked != pause) { s.blocked = pause; ++s.epoch; }
-    if (pause) s.selecting = false;
+    if (pause) { s.selecting = false; s.timer_edit_until = 0; }
     portEXIT_CRITICAL(&s_lock);
     if (!pause) return true;
     int64_t until = esp_timer_get_time() + 4000000;
@@ -203,6 +254,12 @@ bool radio_voice_command(const char *text) {
         clean[n++] = *p++;
     }
     clean[n] = 0;
+    if (!strcmp(clean,"再见") || !strcmp(clean,"退下") || !strcmp(clean,"不用了") ||
+        !strcmp(clean,"没事了") || !strcmp(clean,"结束对话")) {
+        ESP_LOGI(TAG,"local exit command accepted");
+        voice_live_exit();
+        return true;
+    }
     if (!strcmp(clean,"打开收音机") || !strcmp(clean,"打开电台")) set_enabled(true);
     else if (!strcmp(clean,"关闭收音机") || !strcmp(clean,"关闭电台")) set_enabled(false);
     else if (!strcmp(clean,"下一台")) radio_next();
@@ -304,7 +361,10 @@ static float gain_now(int64_t started) {
     state_t st = snapshot(); int64_t now = esp_timer_get_time();
     float gain = (now-started)/1000000.0f;
     if (gain > 1) gain = 1;
-    if (st.deadline && st.deadline-now < FADE_US) gain *= (float)(st.deadline-now)/FADE_US;
+    // 短定时最多用四分之一时长淡出，避免五分钟档一开始就变轻。
+    int64_t fade_us = (st.timer_min ? st.timer_min : 60) * MINUTE_US / 4;
+    if (fade_us > FADE_US) fade_us = FADE_US;
+    if (st.deadline && st.deadline-now < fade_us) gain *= (float)(st.deadline-now)/fade_us;
     if (gain < 0) gain = 0;
     return gain;
 }
@@ -483,9 +543,7 @@ static bool play(audio_t *audio, state_t st, int url_index) {
                 if (err != ESP_OK) {
                     ESP_LOGW(TAG,"stream speaker failed: %s",esp_err_to_name(err)); goto finished;
                 }
-                portENTER_CRITICAL(&s_lock);
-                if (!s.deadline && s.enabled) s.deadline = esp_timer_get_time()+SESSION_US;
-                portEXIT_CRITICAL(&s_lock);
+                if (!stop_at) start_timer_after_output(st.epoch);
                 out=0;
             }
         }
@@ -499,6 +557,7 @@ static bool play(audio_t *audio, state_t st, int url_index) {
             if (err != ESP_OK) {
                 ESP_LOGW(TAG,"stream speaker failed: %s",esp_err_to_name(err)); break;
             }
+            if (!stop_at) start_timer_after_output(st.epoch);
         }
     }
 finished:
@@ -527,9 +586,9 @@ static void worker(void *arg) {
         if (st.deadline && st.enabled && esp_timer_get_time() >= st.deadline) {
             portENTER_CRITICAL(&s_lock);
             bool expired=s.epoch==st.epoch && s.deadline==st.deadline && s.enabled;
-            if (expired) { s.enabled=false; s.selecting=false; ++s.epoch; }
+            if (expired) { s.enabled=false; s.selecting=false; s.timer_edit_until=0; ++s.epoch; }
             portEXIT_CRITICAL(&s_lock);
-            if (expired) ESP_LOGI(TAG,"60 minute timer expired");
+            if (expired) ESP_LOGI(TAG,"sleep timer expired");
             continue;
         }
         if (!st.enabled || st.blocked) {

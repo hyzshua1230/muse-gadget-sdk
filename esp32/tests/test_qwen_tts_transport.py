@@ -11,6 +11,195 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class QwenTransportTest(unittest.TestCase):
+    def test_realtime_audio_progress_timeout_and_completion(self):
+        cxx = shlex.split(os.environ.get('CXX', 'c++'))
+        if not cxx or not shutil.which(cxx[0]):
+            self.skipTest('主机C++编译器不可用，实时TTS超时执行未验证')
+        production = (ROOT / 'components/muse/muse_qwen_tts_stream.cpp').read_text(encoding='utf-8')
+        state = production[production.index('static const char *TAG'):production.index('static void receive_event(')]
+        result = production[production.index('int muse_qwen_tts_stream_result('):production.index('void muse_qwen_tts_stream_cancel(')]
+        harness = r'''
+#include <atomic>
+#include <cassert>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+using esp_websocket_client_handle_t = void *;
+#define MALLOC_CAP_SPIRAM 1
+#define ESP_LOGI(...) ((void)0)
+#define ESP_LOGW(...) ((void)0)
+static int64_t clock_us;
+static int64_t esp_timer_get_time() { return clock_us; }
+static void *heap_caps_realloc(void *p, size_t n, int) { return realloc(p, n); }
+''' + state + result + r'''
+static void prepare() {
+    free(s_pcm); s_pcm = nullptr; s_frames = 0;
+    s_generation.store(1); s_status.store(3);
+    clock_us = s_synth_started_us = 1000000;
+    s_last_audio_us.store(0); s_received_frames.store(0);
+}
+static int poll() {
+    int16_t *pcm = nullptr; size_t frames = 0;
+    int rc = muse_qwen_tts_stream_result(1, &pcm, &frames);
+    free(pcm); return rc;
+}
+int main() {
+    prepare(); clock_us += 14999999; assert(poll() == 0);
+    ++clock_us; assert(poll() == -1);
+    assert(!strcmp(muse_qwen_tts_stream_error(), "timeout"));
+    // 持续接收音频时，超过原10秒限值仍应继续等待完成。
+    prepare(); int16_t audio[16] = {};
+    for (int i = 1; i <= 8; ++i) {
+        clock_us = s_synth_started_us + i * 10000000LL;
+        append_pcm(audio, 16); assert(poll() == 0);
+    }
+    clock_us = s_synth_started_us + 90000000LL;
+    append_pcm(audio, 16); assert(poll() == -1);
+    prepare(); ++clock_us; append_pcm(audio, 16);
+    clock_us += 9999999; assert(poll() == 0);
+    ++clock_us; assert(poll() == -1);
+    prepare(); ++clock_us; append_pcm(audio, 16); s_status.store(4);
+    int16_t *pcm = nullptr; size_t frames = 0;
+    assert(muse_qwen_tts_stream_result(2, &pcm, &frames) == -1);
+    assert(muse_qwen_tts_stream_result(1, &pcm, &frames) == 1);
+    assert(pcm && frames == 16 && s_status.load() == 2); free(pcm);
+    prepare(); s_status.store(-1); assert(poll() == -1);
+    return 0;
+}
+'''
+        directory = Path(tempfile.mkdtemp(prefix='tts-progress-', dir=ROOT / 'tmp/easyinput'))
+        src, exe = directory / 'progress.cpp', directory / 'progress.exe'
+        src.write_text(harness, encoding='utf-8')
+        subprocess.run(cxx + ['-std=c++11', '-Wall', '-Werror', '-Wno-unused-function',
+                             '-Wno-unused-variable', str(src), '-o', str(exe)],
+                       check=True, capture_output=True, text=True)
+        subprocess.run([str(exe)], check=True, timeout=10, capture_output=True)
+
+    def test_muse_and_live_replies_use_their_own_tts_and_deliver_audio(self):
+        cxx = shlex.split(os.environ.get('CXX', 'c++'))
+        if not cxx or not shutil.which(cxx[0]):
+            self.skipTest('主机C++编译器不可用，S1与实时播报路由未执行验证')
+        production = (ROOT / 'components/muse/muse_chat_session.cpp').read_text(encoding='utf-8')
+        start = production.index('static void decode(void)')
+        decode = production[start:production.index('    if (s_turn.silent)', start)] + '}\n'
+        harness = r'''
+#include <cassert>
+#include <atomic>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+#define CONFIG_HOMEHUB_QWEN_TTS 1
+#define CONFIG_HOMEHUB_LED_BACKEND_EASYINPUT_V2 0
+#define ESP_LOGI(...) ((void)0)
+#define MIC_RATE 16000
+#define TEXT_MAX 4096
+enum { TTS_ACTIVE, TTS_FINISHED };
+struct msg_t {
+    char id[80];
+    size_t tts_offset;
+    bool done;
+    uint32_t pcm_start, pcm_frames;
+    int tts;
+};
+struct resampler_t {};
+struct turn_t {
+    msg_t msgs[1];
+    int tts_msg;
+    char *texts;
+    uint32_t gen, pcm_out;
+    int64_t last_event_us;
+    resampler_t down;
+};
+static turn_t s_turn;
+static std::atomic<uint32_t> s_gen{1};
+static bool s_qwen_requested;
+static int16_t *s_qwen_pcm, s_pcm16[256];
+static size_t s_qwen_frames, s_qwen_position;
+static void *s_out;
+static int legacy_starts, live_starts, legacy_results, live_results, outcome;
+static size_t delivered;
+static const char *failure;
+static std::vector<std::string> segments;
+static char reply[TEXT_MAX];
+static int64_t now_us() { return 1000; }
+static void qwen_turn_fail(const char *, const char *category) { failure = category; }
+static bool muse_qwen_tts_start(const char *text, uint32_t) {
+    ++legacy_starts; segments.emplace_back(text); return true;
+}
+static bool muse_qwen_tts_stream_start(const char *text, uint32_t) {
+    ++live_starts; segments.emplace_back(text); return true;
+}
+static int result(int16_t **pcm, size_t *frames) {
+    if (outcome < 0) return -1;
+    *frames = 16;
+    *pcm = static_cast<int16_t *>(calloc(*frames, sizeof(int16_t)));
+    assert(*pcm);
+    return 1;
+}
+static int muse_qwen_tts_result(uint32_t, int16_t **pcm, size_t *frames) {
+    ++legacy_results; return result(pcm, frames);
+}
+static int muse_qwen_tts_stream_result(uint32_t, int16_t **pcm, size_t *frames) {
+    ++live_results; return result(pcm, frames);
+}
+static const char *muse_qwen_tts_error() { return "legacy_error"; }
+static const char *muse_qwen_tts_stream_error() { return "realtime_error"; }
+static void resampler_init(resampler_t *, int, int) {}
+static size_t resample(resampler_t *, const int16_t *pcm, size_t n, int16_t *out) {
+    memcpy(out, pcm, n * sizeof(int16_t)); return n;
+}
+static size_t xStreamBufferSpacesAvailable(void *) { return 512; }
+static size_t xStreamBufferSend(void *, const void *, size_t n, int) {
+    delivered += n / sizeof(int16_t); return n;
+}
+''' + decode + r'''
+static void prepare(const char *id, const std::string &text) {
+    assert(!s_qwen_pcm && text.size() < sizeof(reply));
+    s_turn = {};
+    strcpy(s_turn.msgs[0].id, id);
+    s_turn.msgs[0].done = true;
+    s_turn.msgs[0].tts = TTS_ACTIVE;
+    strcpy(reply, text.c_str());
+    s_turn.texts = reply; s_turn.gen = 1;
+    s_qwen_requested = false;
+    s_qwen_frames = s_qwen_position = delivered = 0;
+    legacy_starts = live_starts = legacy_results = live_results = 0;
+    outcome = 1; failure = nullptr; segments.clear();
+}
+static void drain() {
+    for (int i = 0; i < 20 && s_turn.tts_msg >= 0 && !failure; ++i) decode();
+    assert(s_turn.tts_msg == -1 && delivered > 0 && !failure);
+}
+int main() {
+    std::string twenty;
+    for (int i = 0; i < 20; ++i) twenty += u8"\u4e00";
+    // 无标点中文也必须完整进入S1原有合成接口，并向播放器交付音频。
+    prepare("muse_reply", twenty); drain();
+    assert(legacy_starts == 1 && legacy_results == 1 && !live_starts && !live_results);
+    assert(segments.size() == 1 && segments[0] == twenty);
+    std::string long_reply;
+    for (int i = 0; i < 15; ++i) long_reply += twenty;
+    prepare("muse_reply", long_reply); drain();
+    assert(legacy_starts == 2 && !live_starts);
+    assert(segments[0].size() == 600 && segments[0] + segments[1] == long_reply);
+    prepare("qwen_live_1", u8"\u4f60\u597d\uff0c\u6b22\u8fce\u804a\u5929\u3002"); drain();
+    assert(live_starts == 1 && live_results == 1 && !legacy_starts && !legacy_results);
+    prepare("muse_reply", twenty); outcome = -1; decode(); decode();
+    assert(failure && !strcmp(failure, "legacy_error") && !live_starts);
+    prepare("qwen_live_1", "Hello, world."); outcome = -1; decode(); decode();
+    assert(failure && !strcmp(failure, "realtime_error") && !legacy_starts);
+    return 0;
+}
+'''
+        directory = Path(tempfile.mkdtemp(prefix='tts-routing-', dir=ROOT / 'tmp/easyinput'))
+        src, exe = directory / 'routing.cpp', directory / 'routing.exe'
+        src.write_text(harness, encoding='utf-8')
+        subprocess.run(cxx + ['-std=c++11', '-Wall', '-Werror', '-Wno-unused-function',
+                             str(src), '-o', str(exe)], check=True, capture_output=True, text=True)
+        subprocess.run([str(exe)], check=True, timeout=10, capture_output=True)
+
     def test_actual_fetch_cancel_timeout_errors_and_truncated_audio(self):
         cxx = shlex.split(os.environ.get('CXX', 'c++'))
         if not cxx or not shutil.which(cxx[0]):

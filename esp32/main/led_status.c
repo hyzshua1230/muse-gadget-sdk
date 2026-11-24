@@ -1102,7 +1102,8 @@ static bool voice_render(void) {
         ring_fill((rgb_t){24,0,0}); led_wait(VOICE_FRAME_MS); return true;
     }
     show_volume = show_volume && voice != LED_VOICE_ERROR && voice != LED_VOICE_LISTENING
-        && voice != LED_VOICE_END_CANDIDATE
+        && voice != LED_VOICE_END_CANDIDATE && voice != LED_VOICE_FOLLOWUP
+        && voice != LED_VOICE_GREETING
         && voice != LED_VOICE_REPLAY_WAIT && voice != LED_VOICE_REPLAY_NOTICE;
 #endif
     if (show_volume) {
@@ -1174,6 +1175,18 @@ static bool voice_render(void) {
             break;
         }
 #if CONFIG_HOMEHUB_LED_BACKEND_EASYINPUT_V2
+        case LED_VOICE_GREETING: {
+            float breath = 0.5f - 0.5f * cosf(2 * (float)M_PI * frame / 30);
+            for (unsigned i = 0; i < RING_LEDS; ++i)
+                px[i] = scaled((rgb_t){0, 48, 24}, 0.3f + 0.7f * breath);
+            break;
+        }
+        case LED_VOICE_FOLLOWUP: {
+            float breath = 0.5f - 0.5f * cosf(2 * (float)M_PI * frame / 45);
+            for (unsigned i = 0; i < RING_LEDS; ++i)
+                px[i] = scaled((rgb_t){0, 20, 36}, 0.2f + 0.8f * breath);
+            break;
+        }
         case LED_VOICE_END_CANDIDATE: {
             float breath = 0.5f - 0.5f * cosf(2 * (float)M_PI * frame / 40);
             for (unsigned i = 0; i < RING_LEDS; ++i)

@@ -128,7 +128,9 @@ endif()
 set(RADIO_EMBED)
 if(CONFIG_HOMEHUB_LED_BACKEND_EASYINPUT_V2 AND CONFIG_HOMEHUB_VOICE)
     list(APPEND RADIO_EMBED "network_assets/wifi.pcm" "network_assets/service.pcm"
-         "network_assets/pair.pcm" "network_assets/ready.pcm")
+         "network_assets/pair.pcm" "network_assets/ready.pcm"
+         "voice_assets/greet.pcm" "voice_assets/thinking.pcm"
+         "voice_assets/submitting.pcm")
 endif()
 if(CONFIG_HOMEHUB_RADIO)
     list(APPEND GADGET_SRCS "radio.c")

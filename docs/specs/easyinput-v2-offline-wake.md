@@ -7,6 +7,9 @@
 - 使用兼容的内置唤醒词“你好小益”；用户已确认替换最初的“Hi，乐鑫”。固定组件包提供WakeNet模型`wn9_nihaoxiaoyi_tts2`及`vadnet1_medium`，不申请定制模型。
 - 唤醒后自动录音，新规格最长60秒，S1按住录音最长120秒。最新结束判断规格为[语音轮次结束判断](easyinput-v2-turn-endpointing.md)：800ms候选、2200ms确认结束；自动录音触及上限不提交半条内容。该修改待编译与用户确认后烧录，当前设备仍运行原800ms提交、15秒上限的非流式版本。
 - 回复播放期间停止唤醒检测，S1仍可手动打断；S2静音时停止监听，解除静音恢复空闲监听。
+- 非电台普通问答正常播完且扬声器/DMA排空并静默100ms后，进入8秒本地VAD免唤醒追问窗口（详见[实时连续对话规格](easyinput-v2-realtime-voice-design.md)）；追问窗口关闭WakeNet、仅开本地VAD，检测到首个`VAD_SPEECH`时原位锁定`vad_cache + 首帧`至`s_read_pcm`（不设`s_wait_gap`）再发起新一轮ASR会话；超时、S4退出或电台开启态不进入追问。
+- 首轮“你好小益”离线唤醒命中后，先停止麦克风、显示独立应答状态 `LED_VOICE_GREETING`（OLED `AI: GREETING` / `WAIT TO SPEAK`）并播报本地16kHz提示音“你好呀”（`voice_assets/greet.pcm`），待扬声器DMA排空并静默60ms、成功开启纯VAD自动录音（`voice_wake_start_followup()`）后，才发布 `LED_VOICE_LISTENING`（`MIC: RECORDING` / `KEEP TALKING`）。因此首轮唤醒不支持“你好小益今天天气”无停顿连说，用户应在“你好呀”播毕、蓝灯/`MIC: RECORDING`出现后开口（此时`s_wait_gap=false`且`vad_cache`保留首字完整）；而在8秒追问窗口（`LED_VOICE_FOLLOWUP`）中麦克风已常开，可直接开口提问。
+- 问答识别成功进入思考超过800ms仍无回复音频可读时，以及S5/S8提交时，后台并发请求云端的同时本地播报“好的，请稍候”/“已提交播报，请稍候”（不写入S3重播缓存）；若播报期间真实回复音频已到达，立即停止等待提示并无缝切入正式回复播放；本地提示音写入、停止等待或输出错误均按既有扬声器错误路径报告。
 - 保留现有S3续播/重播、S4暂停/取消和S8配对/恢复；识别文字与回复仍使用Qwen ASR、Muse、Qwen TTS。
 - 唤醒词识别在设备本地完成。空闲监听音频不上传云端；只有唤醒或按S1触发的有效录音才提交。
 - 不增加离线问答、MultiNet固定命令、播放期间语音打断、自动休眠、自定义词训练或备用服务。

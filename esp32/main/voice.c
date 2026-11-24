@@ -51,8 +51,11 @@
 #include "voice_wake.h"
 #include "esp_bt.h"
 static bool s_auto_record;
+static bool s_wake_greet;
+static bool s_followup_ready;
 #endif
 #if CONFIG_HOMEHUB_LED_BACKEND_EASYINPUT_V2
+static bool s_cue_submitting;
 #include "easyinput_board.h"
 #include "network_feedback.h"
 #if CONFIG_HOMEHUB_EASYINPUT_OLED
@@ -63,6 +66,9 @@ static atomic_uint s_brightness_clicks;
 void voice_toggle_brightness_mode(void) { atomic_fetch_add(&s_brightness_clicks, 1); }
 static atomic_uint s_pause_epoch;
 static atomic_bool s_reply_active, s_paused;
+static atomic_bool s_live_mode;
+static atomic_llong s_followup_until;
+static atomic_uint s_followup_epoch;
 static atomic_bool s_resume_requested;
 static size_t s_resume_at;
 static unsigned s_turn_epoch;
@@ -104,6 +110,8 @@ void voice_abort(void) {
     atomic_fetch_add(&s_cancel_epoch, 1);
     atomic_store(&s_paused, false);
     atomic_store(&s_resume_requested, false);
+    atomic_store(&s_followup_until, 0);
+    atomic_store(&s_live_mode, false);
 }
 
 void voice_toggle_mute(void) {
@@ -144,6 +152,9 @@ static const char *TAG = "link.voice";
 #define END_CANDIDATE_MS    800
 #define END_SILENCE_MS      2200
 #define AUTO_CAPTURE_MAX_MS 60000
+#define FOLLOWUP_WINDOW_MS  8000
+#define FOLLOWUP_SETTLE_MS  100
+#define WAKE_GREET_SETTLE_MS 60
 #endif
 // Keep listening briefly after release so the last word is not clipped.
 #define RELEASE_TAIL_MS     250
@@ -151,7 +162,7 @@ static const char *TAG = "link.voice";
 
 typedef enum { EVT_PRESS, EVT_RELEASE, EVT_REPLAY,
 #if CONFIG_HOMEHUB_LED_BACKEND_EASYINPUT_V2 && CONFIG_HOMEHUB_QWEN_TTS && !CONFIG_MUSE_ENABLED
-    EVT_STORY, EVT_BRIEFING,
+    EVT_STORY, EVT_BRIEFING, EVT_LIVE,
 #endif
 } voice_evt_t;
 typedef struct {
@@ -211,6 +222,59 @@ void voice_replay(void) {
 #endif
 }
 #if CONFIG_HOMEHUB_QWEN_TTS && !CONFIG_MUSE_ENABLED
+void voice_live_exit(void) {
+    atomic_store(&s_live_mode, false);
+    atomic_store(&s_followup_until, 0);
+    voice_abort();
+}
+
+bool voice_is_live(void) {
+    return atomic_load(&s_live_mode);
+}
+
+void voice_live_press(void) {
+    if (!atomic_load(&s_ready) || easyinput_board_muted()) return;
+
+    if (atomic_load(&s_followup_until) > 0) {
+        ESP_LOGI(TAG, "live followup cancelled by S8 press");
+        voice_live_exit();
+        return;
+    }
+
+    if (atomic_load(&s_busy)) {
+        if (atomic_load(&s_reply_active)) {
+            ESP_LOGI(TAG, "live barge-in triggered during playback");
+            atomic_store(&s_live_mode, true);
+            voice_player_stop();
+            voice_event_t evt = {.kind = EVT_LIVE, .cancel_epoch = atomic_load(&s_cancel_epoch)};
+            xQueueSendToFront(s_events, &evt, 0);
+            return;
+        }
+        ESP_LOGI(TAG, "live request ignored: voice busy");
+        return;
+    }
+
+    bool idle = false;
+    if (!atomic_compare_exchange_strong(&s_busy, &idle, true)) {
+        ESP_LOGI(TAG, "live request ignored: voice busy exchange failed");
+        return;
+    }
+
+    if (!config_setup_complete() || !muse_hatch_ready()) {
+        atomic_store(&s_busy, false);
+        atomic_store(&s_live_mode, false);
+        network_feedback_request();
+        return;
+    }
+
+    atomic_store(&s_live_mode, true);
+    voice_event_t evt = {.kind = EVT_LIVE, .cancel_epoch = atomic_load(&s_cancel_epoch)};
+    if (xQueueSend(s_events, &evt, 0) != pdTRUE) {
+        atomic_store(&s_busy, false);
+        atomic_store(&s_live_mode, false);
+    }
+}
+
 void voice_story(void) {
     if (!atomic_load(&s_ready) || easyinput_board_muted()) return;
     bool idle=false;
@@ -231,7 +295,7 @@ void voice_briefing(void) {
     if (!atomic_load(&s_ready) || easyinput_board_muted()) return;
     bool idle = false;
     if (!atomic_compare_exchange_strong(&s_busy, &idle, true)) return;
-    if (!config_setup_complete() || !network_feedback_ready() || !muse_hatch_ready()) {
+    if (!config_setup_complete() || !muse_hatch_ready()) {
         atomic_store(&s_busy, false);
         network_feedback_request();
         return;
@@ -293,7 +357,7 @@ static void dial_task(void *arg) {
             easyinput_oled_headpat();
 #endif
 #if CONFIG_HOMEHUB_RADIO
-            if (radio_select_confirm()) brightness_mode = false;
+            if (radio_timer_confirm() || radio_select_confirm()) brightness_mode = false;
             else
 #endif
             {
@@ -313,7 +377,12 @@ static void dial_task(void *arg) {
         voice_dial_mode_t dial_mode = brightness_mode ? VOICE_DIAL_BRIGHTNESS : VOICE_DIAL_VOLUME;
 #endif
 #if CONFIG_HOMEHUB_RADIO
-        if (radio_select_steps(steps)) {
+        if (radio_timer_steps(steps)) {
+#if CONFIG_HOMEHUB_EASYINPUT_OLED
+            if (steps) easyinput_oled_headpat();
+#endif
+            steps = 0; brightness_mode = false;
+        } else if (radio_select_steps(steps)) {
 #if CONFIG_HOMEHUB_EASYINPUT_OLED
             if (steps) easyinput_oled_headpat();
 #endif
@@ -367,14 +436,19 @@ static void dial_task(void *arg) {
 static bool pressed_again(TickType_t wait) {
     voice_event_t evt;
     while (xQueueReceive(s_events, &evt, wait) == pdTRUE) {
-        if (evt.kind == EVT_PRESS) {
+        if (evt.kind == EVT_PRESS
+#if CONFIG_HOMEHUB_LED_BACKEND_EASYINPUT_V2 && CONFIG_HOMEHUB_QWEN_TTS && !CONFIG_MUSE_ENABLED
+            || evt.kind == EVT_LIVE
+#endif
+        ) {
 #if CONFIG_HOMEHUB_LED_BACKEND_EASYINPUT_V2
             /* 丢弃取消前排队的请求，新的按下带有新的取消代次。 */
             if (evt.cancel_epoch != atomic_load(&s_cancel_epoch) || easyinput_board_muted()) continue;
             s_turn_epoch = evt.cancel_epoch;
 #endif
 #if CONFIG_HOMEHUB_OFFLINE_WAKE
-            s_auto_record = false; // S1打断后，下一轮恢复按住录音。
+            s_auto_record = (evt.kind != EVT_PRESS); // S1打断后下一轮恢复按住录音，S8实时打断直接自动采音。
+            s_wake_greet = false;
 #endif
             return true;
         }
@@ -406,6 +480,9 @@ static size_t record(void) {
     if (!automatic && voice_board_mic_start() != ESP_OK) return 0;
 #else
     if (voice_board_mic_start() != ESP_OK) return 0;
+#endif
+#if CONFIG_HOMEHUB_OFFLINE_WAKE && CONFIG_HOMEHUB_LED_BACKEND_EASYINPUT_V2
+    if (!automatic) led_status_set_voice(LED_VOICE_LISTENING);
 #endif
     size_t samples = 0;
     int64_t stop_at = 0;
@@ -483,7 +560,7 @@ static size_t record(void) {
                 end_candidate = false;
                 led_status_set_voice(LED_VOICE_LISTENING);
                 ESP_LOGI(TAG, "recording continued after pause");
-            } else if (!end_candidate && silence_samples >= VOICE_MIC_RATE * END_CANDIDATE_MS / 1000) {
+            } else if (!end_candidate && silence_samples >= VOICE_MIC_RATE * (atomic_load(&s_live_mode) ? 400 : END_CANDIDATE_MS) / 1000) {
                 end_candidate = true;
                 led_status_set_voice(LED_VOICE_END_CANDIDATE);
                 ESP_LOGI(TAG, "recording end candidate; still listening");
@@ -507,7 +584,7 @@ static size_t record(void) {
         samples += got;
         led_status_set_level(peak / 12000.0f);
 #if CONFIG_HOMEHUB_OFFLINE_WAKE
-        if (automatic && silence_samples >= VOICE_MIC_RATE * END_SILENCE_MS / 1000) {
+        if (automatic && silence_samples >= VOICE_MIC_RATE * (atomic_load(&s_live_mode) ? 800 : END_SILENCE_MS) / 1000) {
             end_reason = "silence_end";
             break;
         }
@@ -578,6 +655,111 @@ static bool pause_playback(size_t start) {
 }
 #endif
 
+#if CONFIG_HOMEHUB_LED_BACKEND_EASYINPUT_V2
+#define THINKING_CUE_DELAY_MS 800
+
+enum {
+    CUE_OK = 0,
+    CUE_INTERRUPTED = 1,
+    CUE_CANCELLED = -1,
+    CUE_ERR_QUEUE = -2,
+    CUE_ERR_STOP_TIMEOUT = -3,
+    CUE_ERR_OUTPUT = -4,
+};
+
+extern const uint8_t voice_greet_start[] asm("_binary_greet_pcm_start");
+extern const uint8_t voice_greet_end[] asm("_binary_greet_pcm_end");
+extern const uint8_t voice_thinking_start[] asm("_binary_thinking_pcm_start");
+extern const uint8_t voice_thinking_end[] asm("_binary_thinking_pcm_end");
+extern const uint8_t voice_submitting_start[] asm("_binary_submitting_pcm_start");
+extern const uint8_t voice_submitting_end[] asm("_binary_submitting_pcm_end");
+
+static bool fail_local_cue(int cue_res) {
+    if (cue_res == CUE_ERR_STOP_TIMEOUT) return fail("SPEAKER STOP TIMEOUT");
+    if (cue_res == CUE_ERR_OUTPUT) return fail("SPEAKER OUTPUT FAILED");
+    return fail("SPEAKER QUEUE FAILED");
+}
+
+// 返回 0 正常播完或真实回复已到达，-1 被取消/静音，1 被 S1 新按键打断，<-1 播放器错误。
+static int play_local_cue(const uint8_t *start, const uint8_t *end,
+                          int16_t *first_pcm, size_t *first_n) {
+    if (first_n) *first_n = 0;
+    if (!start || end <= start) return CUE_OK;
+    if (cancelled()) return CUE_CANCELLED;
+    size_t samples = (size_t)(end - start) / sizeof(int16_t);
+    if (!samples) return CUE_OK;
+    if (first_pcm && first_n) {
+        *first_n = muse_hatch_turn_read(first_pcm, REPLY_CHUNK, 0);
+        if (*first_n > 0) return CUE_OK;
+    }
+    voice_player_begin();
+    int16_t chunk[REPLY_CHUNK];
+    for (size_t offset = 0; offset < samples; offset += REPLY_CHUNK) {
+        if (cancelled()) {
+            voice_player_stop();
+            if (!voice_player_wait(1000)) return CUE_ERR_STOP_TIMEOUT;
+            if (voice_player_error() != ESP_OK) return CUE_ERR_OUTPUT;
+            return CUE_CANCELLED;
+        }
+        if (pressed_again(0)) {
+            voice_player_stop();
+            if (!voice_player_wait(1000)) return CUE_ERR_STOP_TIMEOUT;
+            if (voice_player_error() != ESP_OK) return CUE_ERR_OUTPUT;
+            return CUE_INTERRUPTED;
+        }
+        if (first_pcm && first_n) {
+            *first_n = muse_hatch_turn_read(first_pcm, REPLY_CHUNK, 0);
+            if (*first_n > 0) {
+                voice_player_stop();
+                if (!voice_player_wait(1000)) return CUE_ERR_STOP_TIMEOUT;
+                if (voice_player_error() != ESP_OK) return CUE_ERR_OUTPUT;
+                return CUE_OK;
+            }
+        }
+        size_t n = samples - offset < REPLY_CHUNK ? samples - offset : REPLY_CHUNK;
+        for (size_t i = 0; i < n; ++i) {
+            size_t pos = offset + i;
+            float envelope = 1.0f;
+            if (pos < 320) envelope = (float)pos / 320.0f;
+            if (samples - pos < 320) envelope = (float)(samples - pos) / 320.0f;
+            chunk[i] = (int16_t)(((const int16_t *)start)[pos] * envelope / 2.0f);
+        }
+        if (voice_player_write(chunk, n) != ESP_OK) {
+            voice_player_stop();
+            if (!voice_player_wait(1000)) return CUE_ERR_STOP_TIMEOUT;
+            if (voice_player_error() != ESP_OK) return CUE_ERR_OUTPUT;
+            return CUE_ERR_QUEUE;
+        }
+    }
+    voice_player_end();
+    while (!voice_player_wait(20)) {
+        if (cancelled()) {
+            voice_player_stop();
+            if (!voice_player_wait(1000)) return CUE_ERR_STOP_TIMEOUT;
+            if (voice_player_error() != ESP_OK) return CUE_ERR_OUTPUT;
+            return CUE_CANCELLED;
+        }
+        if (pressed_again(0)) {
+            voice_player_stop();
+            if (!voice_player_wait(1000)) return CUE_ERR_STOP_TIMEOUT;
+            if (voice_player_error() != ESP_OK) return CUE_ERR_OUTPUT;
+            return CUE_INTERRUPTED;
+        }
+        if (first_pcm && first_n) {
+            *first_n = muse_hatch_turn_read(first_pcm, REPLY_CHUNK, 0);
+            if (*first_n > 0) {
+                voice_player_stop();
+                if (!voice_player_wait(1000)) return CUE_ERR_STOP_TIMEOUT;
+                if (voice_player_error() != ESP_OK) return CUE_ERR_OUTPUT;
+                return CUE_OK;
+            }
+        }
+    }
+    if (voice_player_error() != ESP_OK) return CUE_ERR_OUTPUT;
+    return CUE_OK;
+}
+#endif
+
 // Play the reply as it arrives. Returns true if a new press interrupted it.
 static bool reply(void) {
     static int16_t pcm[REPLY_CHUNK];
@@ -585,6 +767,38 @@ static bool reply(void) {
     bool done = false;
     size_t played = 0;
     int64_t t0 = esp_timer_get_time();
+#if CONFIG_HOMEHUB_LED_BACKEND_EASYINPUT_V2
+    bool submitting_cue = s_cue_submitting;
+    s_cue_submitting = false;
+    bool cue_played = false;
+    bool heard = false;
+    int64_t heard_at = 0;
+    size_t pending_n = 0;
+    if (submitting_cue) {
+        cue_played = true;
+        int cue_res = play_local_cue(voice_submitting_start, voice_submitting_end, pcm, &pending_n);
+        if (cue_res > 0) {
+            muse_hatch_turn_cancel();
+            voice_player_stop();
+#if CONFIG_HOMEHUB_QWEN_TTS
+            muse_hatch_replay_clear();
+#endif
+            return true;
+        }
+        if (cue_res < 0) {
+            muse_hatch_turn_cancel();
+            voice_player_stop();
+#if CONFIG_HOMEHUB_QWEN_TTS
+            muse_hatch_replay_clear();
+            atomic_store(&s_paused, false);
+            s_resume_at = 0;
+#endif
+            if (cue_res < CUE_CANCELLED) return fail_local_cue(cue_res);
+            led_status_set_voice(LED_VOICE_IDLE);
+            return false;
+        }
+    }
+#endif
     voice_player_begin();
 #if CONFIG_HOMEHUB_QWEN_TTS && CONFIG_HOMEHUB_LED_BACKEND_EASYINPUT_V2
     unsigned pause_epoch = atomic_load(&s_pause_epoch);
@@ -629,6 +843,10 @@ static bool reply(void) {
             case MUSE_HATCH_EV_HEARD:
                 ESP_LOGI(TAG, "heard: %s", text);
                 led_status_set_voice(LED_VOICE_THINKING);
+#if CONFIG_HOMEHUB_LED_BACKEND_EASYINPUT_V2
+                heard = true;
+                if (!heard_at) heard_at = esp_timer_get_time();
+#endif
                 break;
             case MUSE_HATCH_EV_REPLY:
                 if (!voice_player_started()
@@ -647,8 +865,52 @@ static bool reply(void) {
                 break;
             }
         }
+#if CONFIG_HOMEHUB_LED_BACKEND_EASYINPUT_V2
+        size_t n = pending_n ? pending_n : muse_hatch_turn_read(pcm, REPLY_CHUNK, done ? 0 : 20);
+        pending_n = 0;
+        if (heard && !done && !cue_played && played == 0 && !voice_player_started() && !n &&
+            !atomic_load(&s_live_mode) &&
+            (esp_timer_get_time() - heard_at >= THINKING_CUE_DELAY_MS * 1000LL)
+#if CONFIG_HOMEHUB_QWEN_TTS
+            && !paused
+#endif
+        ) {
+            cue_played = true;
+#if CONFIG_HOMEHUB_QWEN_TTS
+            atomic_store(&s_reply_active, false);
+#endif
+            int cue_res = play_local_cue(voice_thinking_start, voice_thinking_end, pcm, &pending_n);
+            if (cue_res > 0) {
+                muse_hatch_turn_cancel();
+                voice_player_stop();
+#if CONFIG_HOMEHUB_QWEN_TTS
+                muse_hatch_replay_clear();
+#endif
+                return true;
+            }
+            if (cue_res < 0) {
+                muse_hatch_turn_cancel();
+                voice_player_stop();
+#if CONFIG_HOMEHUB_QWEN_TTS
+                muse_hatch_replay_clear();
+                atomic_store(&s_paused, false);
+                s_resume_at = 0;
+#endif
+                if (cue_res < CUE_CANCELLED) return fail_local_cue(cue_res);
+                led_status_set_voice(LED_VOICE_IDLE);
+                return false;
+            }
+            voice_player_begin();
+#if CONFIG_HOMEHUB_QWEN_TTS
+            atomic_store(&s_reply_active, true);
+#endif
+            n = pending_n;
+            pending_n = 0;
+        }
+#else
         // After DONE the reply's audio is all decoded; drain what's left.
         size_t n = muse_hatch_turn_read(pcm, REPLY_CHUNK, done ? 0 : 20);
+#endif
 #if CONFIG_HOMEHUB_QWEN_TTS && CONFIG_HOMEHUB_LED_BACKEND_EASYINPUT_V2
         if (paused) {
             // 继续接收已有回复，让会话完成完整缓存，但不向播放器送音频。
@@ -717,6 +979,15 @@ static bool reply(void) {
 #endif
     ESP_LOGI(TAG, "reply: %.1fs of speech, %.1fs total", (double)played / VOICE_PLAYER_RATE,
              (esp_timer_get_time() - t0) / 1e6);
+#if CONFIG_HOMEHUB_OFFLINE_WAKE
+    if (played > 0 && !cancelled()
+#if CONFIG_HOMEHUB_QWEN_TTS && CONFIG_HOMEHUB_LED_BACKEND_EASYINPUT_V2
+        && !atomic_load(&s_paused)
+#endif
+    ) {
+        s_followup_ready = true;
+    }
+#endif
     led_status_set_voice(LED_VOICE_IDLE);
     return false;
 }
@@ -740,6 +1011,7 @@ static bool run_story(void) {
     if (!muse_hatch_prompt_turn(STORY_PROMPT)) return fail("STORY START FAILED");
     led_status_set_story(true);
     led_status_set_voice(LED_VOICE_THINKING);
+    s_cue_submitting = true;
     ESP_LOGI(TAG,"story request submitted: age=6-9, generated by Muse");
     return reply();
 }
@@ -751,7 +1023,7 @@ static bool run_briefing(void) {
     atomic_store(&s_paused, false);
     s_resume_at = 0;
     voice_hatch_refresh();
-    if (!config_setup_complete() || !network_feedback_ready() || !muse_hatch_ready()) {
+    if (!config_setup_complete() || !muse_hatch_ready()) {
         network_feedback_request();
         led_status_set_voice(LED_VOICE_IDLE);
         return false;
@@ -762,6 +1034,7 @@ static bool run_briefing(void) {
     if (!muse_briefing_turn(BRIEFING_PROMPT)) return fail("BRIEFING START FAILED");
     led_status_set_story(false);
     led_status_set_voice(LED_VOICE_THINKING);
+    s_cue_submitting = true;
     ESP_LOGI(TAG, "briefing submitted: live search/date supplied by Muse");
     return reply();
 }
@@ -769,6 +1042,14 @@ static bool run_briefing(void) {
 
 // Returns true if a new press interrupted the turn.
 static bool run_turn(void) {
+#if CONFIG_HOMEHUB_OFFLINE_WAKE
+    bool wake_greet = s_wake_greet;
+    s_wake_greet = false;
+    s_followup_ready = false;
+#endif
+#if CONFIG_HOMEHUB_LED_BACKEND_EASYINPUT_V2
+    s_cue_submitting = false;
+#endif
 #if CONFIG_HOMEHUB_LED_BACKEND_EASYINPUT_V2 && CONFIG_HOMEHUB_QWEN_TTS && !CONFIG_MUSE_ENABLED
     led_status_set_story(false);
 #endif
@@ -788,7 +1069,35 @@ static bool run_turn(void) {
     /* 等待上轮 DMA 和播放任务退出，避免新录音与旧扬声器尾音重叠。 */
     if (!voice_player_wait(1000)) return fail("speaker did not stop");
 #endif
+#if CONFIG_HOMEHUB_OFFLINE_WAKE && CONFIG_HOMEHUB_LED_BACKEND_EASYINPUT_V2
+    if (wake_greet) {
+        if (voice_wake_stop() != ESP_OK) return fail("MICROPHONE STOP FAILED");
+        led_status_set_voice(LED_VOICE_GREETING);
+        ESP_LOGI(TAG, "playing wake greeting before listening");
+        int cue = play_local_cue(voice_greet_start, voice_greet_end, NULL, NULL);
+        if (cue > 0) return true;
+        if (cue < 0) {
+            if (cue < CUE_CANCELLED) return fail_local_cue(cue);
+            led_status_set_voice(LED_VOICE_IDLE);
+            return false;
+        }
+        vTaskDelay(pdMS_TO_TICKS(WAKE_GREET_SETTLE_MS));
+        if (cancelled()) {
+            led_status_set_voice(LED_VOICE_IDLE);
+            return false;
+        }
+        if (pressed_again(0)) return true;
+        if (voice_wake_start_followup() != ESP_OK || voice_wake_error() != ESP_OK)
+            return fail("MICROPHONE WAKE FAILED");
+        led_status_set_voice(LED_VOICE_LISTENING);
+    } else if (s_auto_record) {
+        if (voice_wake_start_followup() != ESP_OK || voice_wake_error() != ESP_OK)
+            return fail("MICROPHONE WAKE FAILED");
+        led_status_set_voice(LED_VOICE_LISTENING);
+    }
+#else
     led_status_set_voice(LED_VOICE_LISTENING);
+#endif
     muse_hatch_turn_begin();
     size_t samples = record();
 #if CONFIG_HOMEHUB_LED_BACKEND_EASYINPUT_V2
@@ -1057,6 +1366,8 @@ static void voice_task(void *arg) {
 #if CONFIG_HOMEHUB_OFFLINE_WAKE
     // 配对阶段保留内部RAM，等联网及蓝牙控制器释放后再加载模型。
     bool wake_initialized = false;
+    int64_t followup_until = 0;
+    unsigned followup_epoch = 0;
 #endif
     atomic_store(&s_ready, true);
     if (xTaskCreate(dial_task, "dial", 3072, NULL, 3, NULL) != pdPASS) {
@@ -1094,7 +1405,11 @@ static void voice_task(void *arg) {
 #endif
 #if CONFIG_HOMEHUB_LED_BACKEND_EASYINPUT_V2
         VOICE_DIAG_STAGE(VOICE_DIAG_NOTICE);
-        if (!play_network_notice(network_feedback_take())) {
+        if (
+#if CONFIG_HOMEHUB_OFFLINE_WAKE
+            followup_until == 0 &&
+#endif
+            !play_network_notice(network_feedback_take())) {
 #if CONFIG_HOMEHUB_RADIO
             radio_release_pending=true;
 #endif
@@ -1104,13 +1419,39 @@ static void voice_task(void *arg) {
         voice_event_t evt;
 #if CONFIG_HOMEHUB_OFFLINE_WAKE
         s_auto_record = false;
+        s_wake_greet = false;
         if (xQueueReceive(s_events, &evt, 0) != pdTRUE) {
+            bool followup_active = false;
+            if (followup_until > 0) {
+                if (esp_timer_get_time() >= followup_until ||
+                    atomic_load(&s_cancel_epoch) != followup_epoch) {
+                    ESP_LOGI(TAG, "followup window %s",
+                             atomic_load(&s_cancel_epoch) != followup_epoch ? "cancelled" : "expired");
+                    followup_until = 0;
+                    atomic_store(&s_followup_until, 0);
+                    atomic_store(&s_live_mode, false);
+                    if (voice_wake_stop() != ESP_OK) {
+                        fail("MICROPHONE STOP FAILED");
+                        VOICE_DIAG_STAGE(VOICE_DIAG_HALTED);
+                        vTaskSuspend(NULL);
+                    }
+                    led_status_set_voice(LED_VOICE_IDLE);
+                } else {
+                    followup_active = true;
+                }
+            }
             if (easyinput_board_muted() || atomic_load(&s_paused) ||
 #if CONFIG_HOMEHUB_RADIO
                 radio_enabled() ||
 #endif
                 atomic_load(&s_busy) || !muse_hatch_ready() ||
                 esp_bt_controller_get_status() != ESP_BT_CONTROLLER_STATUS_IDLE) {
+                if (followup_until > 0) {
+                    followup_until = 0;
+                    atomic_store(&s_followup_until, 0);
+                    atomic_store(&s_live_mode, false);
+                    led_status_set_voice(LED_VOICE_IDLE);
+                }
                 if (voice_wake_stop() != ESP_OK) {
                     fail("MICROPHONE STOP FAILED");
                     VOICE_DIAG_STAGE(VOICE_DIAG_HALTED);
@@ -1137,7 +1478,9 @@ static void voice_task(void *arg) {
                 wake_initialized = true;
             }
             VOICE_DIAG_STAGE(VOICE_DIAG_WAKE_LISTEN);
-            esp_err_t err = voice_wake_start();
+            unsigned listen_epoch = followup_active ? followup_epoch : atomic_load(&s_cancel_epoch);
+            int64_t listen_deadline = followup_until;
+            esp_err_t err = followup_active ? voice_wake_start_followup() : voice_wake_start();
             if (err != ESP_OK || voice_wake_error() != ESP_OK) {
                 atomic_store(&s_voice_diag_error, err != ESP_OK ? err : voice_wake_error());
                 VOICE_DIAG_STAGE(VOICE_DIAG_HALTED);
@@ -1145,23 +1488,47 @@ static void voice_task(void *arg) {
                 vTaskSuspend(NULL);
                 continue;
             }
-            if (!voice_wake_poll()) continue;
+            if (followup_active) {
+                if (!voice_wake_poll_followup()) continue;
+                followup_until = 0;
+            } else if (!voice_wake_poll()) {
+                continue;
+            }
             bool idle = false;
-            if (easyinput_board_muted() || !muse_hatch_ready() ||
+            if (atomic_load(&s_cancel_epoch) != listen_epoch ||
+                (followup_active && esp_timer_get_time() >= listen_deadline) ||
+                easyinput_board_muted() || atomic_load(&s_paused) || !muse_hatch_ready() ||
+                uxQueueMessagesWaiting(s_events) ||
 #if CONFIG_HOMEHUB_RADIO
                 radio_enabled() ||
 #endif
                 !atomic_compare_exchange_strong(&s_busy, &idle, true)) {
-                voice_wake_stop();
+                followup_until = 0;
+                if (voice_wake_stop() != ESP_OK) {
+                    fail("MICROPHONE STOP FAILED");
+                    VOICE_DIAG_STAGE(VOICE_DIAG_HALTED);
+                    vTaskSuspend(NULL);
+                    continue;
+                }
+                led_status_set_voice(LED_VOICE_IDLE);
                 continue;
             }
             s_auto_record = true;
-            evt = (voice_event_t){.kind = EVT_PRESS, .cancel_epoch = atomic_load(&s_cancel_epoch)};
-        } else if (evt.kind != EVT_RELEASE && voice_wake_stop() != ESP_OK) {
-            fail("MICROPHONE STOP FAILED");
-            VOICE_DIAG_STAGE(VOICE_DIAG_HALTED);
-            vTaskSuspend(NULL);
-            continue;
+            s_wake_greet = !followup_active;
+            evt = (voice_event_t){.kind = EVT_PRESS, .cancel_epoch = listen_epoch};
+        } else {
+            if (followup_until > 0 && evt.kind != EVT_RELEASE) {
+                followup_until = 0;
+                atomic_store(&s_followup_until, 0);
+                if (evt.kind != EVT_LIVE && !s_auto_record) atomic_store(&s_live_mode, false);
+                led_status_set_voice(LED_VOICE_IDLE);
+            }
+            if (evt.kind != EVT_RELEASE && voice_wake_stop() != ESP_OK) {
+                fail("MICROPHONE STOP FAILED");
+                VOICE_DIAG_STAGE(VOICE_DIAG_HALTED);
+                vTaskSuspend(NULL);
+                continue;
+            }
         }
 #else
         if (xQueueReceive(s_events, &evt, pdMS_TO_TICKS(20)) != pdTRUE) continue;
@@ -1199,6 +1566,19 @@ static void voice_task(void *arg) {
         }
 #endif
         bool talk = evt.kind == EVT_PRESS;
+#if CONFIG_HOMEHUB_LED_BACKEND_EASYINPUT_V2 && CONFIG_HOMEHUB_QWEN_TTS && !CONFIG_MUSE_ENABLED
+        if (evt.kind == EVT_LIVE) {
+            talk = true;
+            s_auto_record = true;
+            s_wake_greet = false;
+        } else if (evt.kind == EVT_PRESS && s_auto_record) {
+            talk = true;
+            atomic_store(&s_live_mode, true);
+        }
+#endif
+#if CONFIG_HOMEHUB_OFFLINE_WAKE
+        s_followup_ready = false;
+#endif
         VOICE_DIAG_STAGE(VOICE_DIAG_TURN);
 #if CONFIG_HOMEHUB_QWEN_TTS && !CONFIG_MUSE_ENABLED
 #if CONFIG_HOMEHUB_RADIO
@@ -1250,6 +1630,35 @@ static void voice_task(void *arg) {
 #if CONFIG_HOMEHUB_QWEN_TTS
         if (atomic_exchange(&s_resume_requested, false) && atomic_load(&s_paused) && !easyinput_board_muted())
             voice_replay();
+#endif
+#if CONFIG_HOMEHUB_OFFLINE_WAKE
+        if (talk && s_followup_ready && wake_initialized && !cancelled() &&
+            !easyinput_board_muted() && !atomic_load(&s_paused) &&
+#if CONFIG_HOMEHUB_RADIO
+            !radio_enabled() &&
+#endif
+            muse_hatch_ready() && !uxQueueMessagesWaiting(s_events) &&
+            voice_player_wait(0)) {
+            vTaskDelay(pdMS_TO_TICKS(FOLLOWUP_SETTLE_MS));
+            if (!cancelled() && !easyinput_board_muted() && !atomic_load(&s_paused) &&
+#if CONFIG_HOMEHUB_RADIO
+                !radio_enabled() &&
+#endif
+                muse_hatch_ready() && !uxQueueMessagesWaiting(s_events) &&
+                esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_IDLE) {
+                int followup_ms = atomic_load(&s_live_mode) ? 12000 : FOLLOWUP_WINDOW_MS;
+                followup_until = esp_timer_get_time() + (int64_t)followup_ms * 1000LL;
+                followup_epoch = atomic_load(&s_cancel_epoch);
+                atomic_store(&s_followup_until, followup_until);
+                atomic_store(&s_followup_epoch, followup_epoch);
+                led_status_set_voice(LED_VOICE_FOLLOWUP);
+                ESP_LOGI(TAG, "entering %dms followup window (live_mode=%d)", followup_ms, (int)atomic_load(&s_live_mode));
+            }
+        }
+        if (!followup_until) {
+            atomic_store(&s_live_mode, false);
+            atomic_store(&s_followup_until, 0);
+        }
 #endif
 #else
         if (!pressed_again(portMAX_DELAY)) continue;

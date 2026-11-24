@@ -17,6 +17,9 @@
 #include "network_feedback.h"
 #include "oled_text.h"
 #include "voice.h"
+#if CONFIG_HOMEHUB_RADIO
+#include "radio.h"
+#endif
 
 #if !CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG || CONFIG_ESP_CONSOLE_SECONDARY_UART
 #error "EasyInput OLED requires USB Serial/JTAG console without secondary UART"
@@ -265,6 +268,10 @@ static void render(uint8_t *frame, led_voice_t voice) {
     bool hungry = (!charging && !external && mv > 0 && mv < 3550);
     voice_dial_mode_t dial = voice_dial_mode();
     int radio = voice_radio_station();
+    int timer_candidate = 0;
+#if CONFIG_HOMEHUB_RADIO
+    timer_candidate = radio_timer_candidate();
+#endif
 
     // 即使电台微光期间的活动已结束，也不丢失最后一次活动时间。
     int64_t activity = headpat_until - 3500000LL;
@@ -274,14 +281,14 @@ static void render(uint8_t *frame, led_voice_t voice) {
         s_last_muted = muted;
         s_last_active_time = now;
     }
-    if (voice != LED_VOICE_IDLE || headpat || dial != VOICE_DIAL_VOLUME ||
+    if (voice != LED_VOICE_IDLE || headpat || timer_candidate || dial != VOICE_DIAL_VOLUME ||
         radio >= 100 || (charging && radio < 0)) {
         s_last_active_time = now;
     }
     if (s_last_active_time == 0) s_last_active_time = now;
 
     s_radio_dim = (voice == LED_VOICE_IDLE && !halted && !headpat &&
-                   dial == VOICE_DIAL_VOLUME && radio >= 0 && radio < 100 &&
+                   !timer_candidate && dial == VOICE_DIAL_VOLUME && radio >= 0 && radio < 100 &&
                    (now - s_last_active_time > 15000000LL));
 
     bool sleeping = (voice == LED_VOICE_IDLE && state == NET_READY &&
@@ -297,8 +304,9 @@ static void render(uint8_t *frame, led_voice_t voice) {
     snprintf(top_line, sizeof(top_line), "%s", network_short_label(state));
     const char *status = "AI: READY";
     const char *hint = "S1 HOLD TO TALK";
-    const char *shortcut = "S5 NEWS  S8 STORY";
+    const char *shortcut = "S5 NEWS   S8 LIVE";
     char vu_line[16];
+    char timer_line[16];
 
     if (halted) {
         avatar = s_robot_hungry;
@@ -307,6 +315,11 @@ static void render(uint8_t *frame, led_voice_t voice) {
     } else if (voice == LED_VOICE_ERROR) {
         avatar = s_robot_hungry;
         led_status_oled_failure(&status, &hint);
+    } else if (timer_candidate) {
+        status = "SLEEP TIMER";
+        snprintf(timer_line, sizeof(timer_line), "%d MIN", timer_candidate);
+        hint = timer_line;
+        shortcut = "TURN / PRESS TO SAVE";
     } else if (dial == VOICE_DIAL_RADIO) {
         int ch = ((radio < 0 ? 0 : radio) % 100) + 1;
         snprintf(title, sizeof(title), "TinyPal CH%02d/12", ch < 1 ? 1 : ch > 12 ? 12 : ch);
@@ -326,35 +339,45 @@ static void render(uint8_t *frame, led_voice_t voice) {
         status = "AUDIO: PAUSED";
         hint = "S3 TO RESUME";
         shortcut = "S3 RESUME  S4 CANCEL";
+    } else if (voice == LED_VOICE_GREETING) {
+        avatar = ((now / 300000LL) & 1) ? s_robot_speak_closed : s_robot_speak;
+        status = "AI: GREETING";
+        hint = "WAIT TO SPEAK";
+        shortcut = "S1 TALK  S4 CANCEL";
+    } else if (voice == LED_VOICE_FOLLOWUP) {
+        avatar = s_robot_listen;
+        status = voice_is_live() ? "LIVE: LISTENING" : "AI: FOLLOW UP";
+        hint = voice_is_live() ? "SPEAK FREELY" : "SPEAK OR S4 END";
+        shortcut = "SPEAK NOW   S4 EXIT";
     } else if (voice == LED_VOICE_LISTENING || voice == LED_VOICE_END_CANDIDATE) {
         avatar = s_robot_listen;
-        status = voice == LED_VOICE_LISTENING ? "MIC: RECORDING" : "MIC: PAUSE";
-        hint = "KEEP TALKING";
-        shortcut = "S4 CANCEL";
+        status = voice_is_live() ? "LIVE: LISTENING" : (voice == LED_VOICE_LISTENING ? "MIC: RECORDING" : "MIC: PAUSE");
+        hint = voice_is_live() ? "SPEAK FREELY" : "KEEP TALKING";
+        shortcut = voice_is_live() ? "S8 CUT IN  S4 END" : "S4 CANCEL";
     } else if (voice == LED_VOICE_TRANSCRIBING) {
-        status = "AI: RECOGNIZING";
-        hint = "PLEASE WAIT";
+        status = voice_is_live() ? "LIVE: RECOGNIZE" : "AI: RECOGNIZING";
+        hint = voice_is_live() ? "PROCESSING..." : "RECOGNIZING...";
         shortcut = "S4 CANCEL";
     } else if (voice == LED_VOICE_THINKING) {
-        status = "AI: THINKING";
-        hint = "PLEASE WAIT";
+        status = voice_is_live() ? "LIVE: THINKING" : "AI: THINKING";
+        hint = "THINKING...";
         shortcut = "S4 CANCEL";
     } else if (voice == LED_VOICE_BUFFERING) {
         status = "AUDIO: LOADING";
-        hint = "PLEASE WAIT";
+        hint = "BUFFERING...";
         shortcut = "S4 CANCEL";
     } else if (voice == LED_VOICE_SPEAKING) {
         avatar = ((now / 500000LL) & 1) ? s_robot_speak_closed : s_robot_speak;
-        status = "AUDIO: PLAYING";
-        hint = "S4 TO PAUSE";
-        shortcut = "S4 PAUSE  DIAL VOL";
+        status = voice_is_live() ? "LIVE: SPEAKING" : "AUDIO: PLAYING";
+        hint = voice_is_live() ? "S8 TO CUT IN" : "S4 TO PAUSE";
+        shortcut = "S8 CUT IN  S4 PAUSE";
     } else if (radio >= 100) {
         int ch = (radio % 100) + 1;
         snprintf(title, sizeof(title), "TinyPal CH%02d/12", ch < 1 ? 1 : ch > 12 ? 12 : ch);
         avatar = s_robot_listen;
         status = "RADIO: LOADING";
         hint = radio_station_label(radio);
-        shortcut = "S6 STOP  S7 NEXT/SEL";
+        shortcut = "HOLD S6: TIMER";
     } else if (radio >= 0) {
         int ch = (radio % 100) + 1;
         snprintf(title, sizeof(title), "TinyPal CH%02d/12", ch < 1 ? 1 : ch > 12 ? 12 : ch);
@@ -380,7 +403,7 @@ static void render(uint8_t *frame, led_voice_t voice) {
             vu_line[13] = '\0';
             hint = vu_line;
         }
-        shortcut = "S6 STOP  S7 NEXT/SEL";
+        shortcut = "HOLD S6: TIMER";
     } else if (state != NET_READY) {
         status = "AI: NOT READY";
         hint = state == NET_SETUP || state == NET_PAIR ? "OPEN MUSE APP" : "HOLD S5: STATUS";
@@ -433,7 +456,9 @@ static void render(uint8_t *frame, led_voice_t voice) {
     }
     oled_text_line(frame, 6, line);
 
-    if (dial == VOICE_DIAL_BRIGHTNESS) {
+    if (timer_candidate) {
+        oled_text_line(frame, 7, shortcut);
+    } else if (dial == VOICE_DIAL_BRIGHTNESS) {
         snprintf(line, sizeof(line), "BRIGHTNESS: %3d%%", easyinput_board_brightness());
         oled_text_line(frame, 7, line);
     } else if (dial == VOICE_DIAL_RADIO) {
