@@ -302,6 +302,9 @@ jobs:
           - board: muse-m5stack-atoms3
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-atoms3"
+          - board: muse-lckfb-szpi-esp32s3
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-lckfb-szpi-esp32s3"
           - board: muse-espressif-box-3
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-espressif-box-3"
