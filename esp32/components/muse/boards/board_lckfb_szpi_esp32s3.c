@@ -39,6 +39,7 @@ enum {
     LCD_WIDTH = 320,
     LCD_HEIGHT = 240,
     DRAW_LINES = 16,
+    LCD_BACKLIGHT_GPIO = GPIO_NUM_42,
     EXPANDER_ADDR = 0x19,
     EXPANDER_OUTPUT = 0x01,
     EXPANDER_DIRECTION = 0x03,
@@ -107,12 +108,12 @@ static esp_err_t init_panel(esp_lcd_panel_io_handle_t *io, esp_lcd_panel_handle_
         .timer_num = LEDC_TIMER_0, .freq_hz = 20000, .clk_cfg = LEDC_AUTO_CLK,
     };
     const ledc_channel_config_t backlight = {
-        .gpio_num = GPIO_NUM_42, .speed_mode = LEDC_LOW_SPEED_MODE,
+        .gpio_num = LCD_BACKLIGHT_GPIO, .speed_mode = LEDC_LOW_SPEED_MODE,
         .channel = LEDC_CHANNEL_0, .timer_sel = LEDC_TIMER_0,
-        .flags.output_invert = true,
     };
     ESP_RETURN_ON_ERROR(ledc_timer_config(&timer), TAG, "backlight timer");
     ESP_RETURN_ON_ERROR(ledc_channel_config(&backlight), TAG, "backlight output");
+    ESP_RETURN_ON_ERROR(ledc_stop(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 1), TAG, "backlight off");
 
     const spi_bus_config_t bus = {
         .sclk_io_num = GPIO_NUM_41, .mosi_io_num = GPIO_NUM_40,
@@ -122,7 +123,7 @@ static esp_err_t init_panel(esp_lcd_panel_io_handle_t *io, esp_lcd_panel_handle_
     ESP_RETURN_ON_ERROR(spi_bus_initialize(SPI3_HOST, &bus, SPI_DMA_CH_AUTO), TAG, "LCD SPI");
     const esp_lcd_panel_io_spi_config_t spi = {
         .cs_gpio_num = GPIO_NUM_NC, .dc_gpio_num = GPIO_NUM_39, .spi_mode = 2,
-        .pclk_hz = 40 * 1000 * 1000, .trans_queue_depth = 4,
+        .pclk_hz = 80 * 1000 * 1000, .trans_queue_depth = 10,
         .lcd_cmd_bits = 8, .lcd_param_bits = 8,
     };
     ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_spi(SPI3_HOST, &spi, io), TAG, "LCD IO");
@@ -131,13 +132,15 @@ static esp_err_t init_panel(esp_lcd_panel_io_handle_t *io, esp_lcd_panel_handle_
         .bits_per_pixel = 16,
     };
     ESP_RETURN_ON_ERROR(esp_lcd_new_panel_st7789(*io, &st7789, panel), TAG, "ST7789");
-    ESP_RETURN_ON_ERROR(expander_set(EXPANDER_LCD_CS, false), TAG, "LCD select");
+    /* The vendor startup sequence keeps the panel deselected during reset. */
     ESP_RETURN_ON_ERROR(esp_lcd_panel_reset(*panel), TAG, "LCD software reset");
+    ESP_RETURN_ON_ERROR(expander_set(EXPANDER_LCD_CS, false), TAG, "LCD select");
     ESP_RETURN_ON_ERROR(esp_lcd_panel_init(*panel), TAG, "LCD init");
     ESP_RETURN_ON_ERROR(esp_lcd_panel_invert_color(*panel, true), TAG, "LCD colors");
     ESP_RETURN_ON_ERROR(esp_lcd_panel_swap_xy(*panel, true), TAG, "LCD swap axes");
     ESP_RETURN_ON_ERROR(esp_lcd_panel_mirror(*panel, true, false), TAG, "LCD mirror");
-    return esp_lcd_panel_disp_on_off(*panel, true);
+    ESP_RETURN_ON_ERROR(esp_lcd_panel_disp_on_off(*panel, true), TAG, "LCD on");
+    return ledc_stop(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, 0);
 }
 
 static lv_indev_t *register_touch(lv_display_t *display)
@@ -207,8 +210,17 @@ static bool display_lock(int timeout_ms)
 
 static void set_brightness(int pct)
 {
-    ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, pct * 1023 / 100);
-    ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+    esp_err_t err;
+    if (pct <= 0 || pct >= 100) {
+        /* The panel backlight is active low. Hold each endpoint at a steady level. */
+        err = ledc_stop(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, pct <= 0);
+    } else {
+        err = ledc_set_duty_and_update(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0,
+                                      (100 - pct) * 1024 / 100, 0);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "backlight %d%%: %s", pct, esp_err_to_name(err));
+    }
 }
 
 static int pa_setup(int16_t pin, audio_gpio_dir_t direction, audio_gpio_mode_t mode)
