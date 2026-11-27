@@ -32,6 +32,9 @@
 #include "muse_audio.h"
 #include "muse_board.h"
 #include "muse_mem.h"
+#if CONFIG_MUSE_MOTION_GESTURES
+#include "qmi8658_motion.h"
+#endif
 
 static const char *TAG = "lckfb_szpi";
 
@@ -304,6 +307,13 @@ static unsigned poll_buttons(void)
     return muse_gpio_button_poll(&s_boot);
 }
 
+#if CONFIG_MUSE_MOTION_GESTURES
+static esp_err_t motion_enable(bool enable)
+{
+    return muse_qmi8658_enable(s_i2c, enable);
+}
+#endif
+
 static const muse_board_t s_board = {
     .name = "LCKFB SZPI ESP32-S3",
     .width = LCD_WIDTH,
@@ -322,6 +332,10 @@ static const muse_board_t s_board = {
     .audio_init = audio_init,
     .mic_slot = 0,
     .poll_buttons = poll_buttons,
+#if CONFIG_MUSE_MOTION_GESTURES
+    .motion_enable = motion_enable,
+    .motion_read = muse_qmi8658_read,
+#endif
 };
 
 const muse_board_t *muse_board_get(void)

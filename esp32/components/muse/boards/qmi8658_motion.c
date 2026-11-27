@@ -19,9 +19,11 @@
  * 0x6b, WHO_AM_I=5, little-endian auto increment, +/-2 g, low-power 21 Hz.
  * Only the input task owns this device. Reuse the BSP's shared bus. */
 #include "qmi8658_motion.h"
+#include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+static const char *TAG = "qmi8658";
 static i2c_master_dev_handle_t s_dev;
 
 static esp_err_t read_regs(uint8_t reg, uint8_t *data, size_t n)
@@ -39,12 +41,22 @@ esp_err_t muse_qmi8658_enable(i2c_master_bus_handle_t bus, bool enable)
 {
     if (!s_dev) {
         if (!enable) return ESP_OK;
+        uint8_t addr = 0;
+        if (i2c_master_probe(bus, 0x6a, 20) == ESP_OK) {
+            addr = 0x6a;
+        } else if (i2c_master_probe(bus, 0x6b, 20) == ESP_OK) {
+            addr = 0x6b;
+        } else {
+            ESP_LOGW(TAG, "QMI8658 not found at 0x6a or 0x6b");
+            return ESP_ERR_NOT_FOUND;
+        }
         const i2c_device_config_t cfg = {
             .dev_addr_length = I2C_ADDR_BIT_LEN_7,
-            .device_address = 0x6b, .scl_speed_hz = 400000,
+            .device_address = addr, .scl_speed_hz = 400000,
         };
         esp_err_t err = i2c_master_bus_add_device(bus, &cfg, &s_dev);
         if (err != ESP_OK) return err;
+        ESP_LOGI(TAG, "QMI8658 detected at 0x%02x", addr);
     }
     if (!enable) return write_reg(0x08, 0);   /* gyro and accelerometer off */
     uint8_t id;
