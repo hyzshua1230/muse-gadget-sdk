@@ -1502,6 +1502,44 @@ static void call_view(muse_voice_view_t view)
 /* One read/write per pass paces the shared duplex bus. PTT admits the held
  * interval plus a bounded capture-lag tail; never idle pre-roll or a block
  * crossing into a different press. */
+/* Soft descending 2-note chime (C5 -> G4, 180 ms @ 16 kHz) when the server
+ * suppresses speech as side speech so the caller gets immediate feedback. */
+#define SUPPRESSED_CUE_SAMPLES (MUSE_AUDIO_RATE * 180 / 1000)
+#define SUPPRESSED_CUE_COOLDOWN_US 2500000LL
+
+static size_t fill_suppressed_cue(int16_t *dst, size_t max_frames, size_t *pos)
+{
+    if (*pos >= SUPPRESSED_CUE_SAMPLES) return 0;
+    size_t n = SUPPRESSED_CUE_SAMPLES - *pos;
+    if (n > max_frames) n = max_frames;
+    const size_t n1_end = MUSE_AUDIO_RATE * 70 / 1000;   /* 0..70 ms: 523 Hz */
+    const size_t n2_beg = MUSE_AUDIO_RATE * 90 / 1000;   /* 90..180 ms: 392 Hz */
+    const size_t fade = MUSE_AUDIO_RATE * 10 / 1000;     /* 10 ms attack/release */
+    for (size_t i = 0; i < n; i++) {
+        size_t s = *pos + i;
+        float v = 0.0f;
+        if (s < n1_end) {
+            float env = 1.0f;
+            if (s < fade) env = (float)s / (float)fade;
+            else if (n1_end - s < fade) env = (float)(n1_end - s) / (float)fade;
+            v = sinf(2.0f * 3.14159265f * 523.25f * (float)s / (float)MUSE_AUDIO_RATE) * env * 4500.0f;
+        } else if (s >= n2_beg) {
+            size_t t = s - n2_beg;
+            size_t dur = SUPPRESSED_CUE_SAMPLES - n2_beg;
+            float env = 1.0f;
+            if (t < fade) env = (float)t / (float)fade;
+            else if (dur - t < fade) env = (float)(dur - t) / (float)fade;
+            v = sinf(2.0f * 3.14159265f * 392.00f * (float)t / (float)MUSE_AUDIO_RATE) * env * 4500.0f;
+        }
+        dst[i] = (int16_t)v;
+    }
+    *pos += n;
+    if (n < max_frames) {
+        memset(dst + n, 0, (max_frames - n) * sizeof(int16_t));
+    }
+    return max_frames;
+}
+
 static void run_call(bool ptt, size_t waking_chunks)
 {
     static int16_t out[MUSE_AUDIO_CHUNK];
@@ -1510,6 +1548,8 @@ static void run_call(bool ptt, size_t waking_chunks)
     call_ui_t c = { .ptt = ptt, .held = ptt, .input_epoch = s_press_input_epoch };
     muse_vc_gate_init(&c.gate, false, ptt ? 0 : CALL_TAIL_US);
     bool ended = false;
+    size_t suppressed_cue_pos = SUPPRESSED_CUE_SAMPLES;
+    int64_t suppressed_cue_last_us = 0;
     atomic_store(&s_ptt_call, ptt);
     call_view(MUSE_VOICE_VIEW_CONNECTING);
     muse_input_clear_call_pending(s_press_mark);
@@ -1563,6 +1603,14 @@ static void run_call(bool ptt, size_t waking_chunks)
                 break;
             case MUSE_VOICE_CALL_EV_RESUME:
                 c.server_hold = false;
+                break;
+            case MUSE_VOICE_CALL_EV_SUPPRESSED:
+                if (c.live && !c.hung_up && muse_vc_gate_mic_open(&c.gate, now) &&
+                    now - suppressed_cue_last_us >= SUPPRESSED_CUE_COOLDOWN_US) {
+                    suppressed_cue_last_us = now;
+                    suppressed_cue_pos = 0;
+                    muse_state_set_caption("DIDN'T CATCH THAT - TRY AGAIN");
+                }
                 break;
             case MUSE_VOICE_CALL_EV_ENDED:
                 ended = true;
@@ -1619,6 +1667,19 @@ static void run_call(bool ptt, size_t waking_chunks)
         }
 #endif
         if (flushed) muse_vc_gate_flush(&c.gate, now);
+        if (suppressed_cue_pos < SUPPRESSED_CUE_SAMPLES && !c.hung_up && !(ptt && c.held)) {
+            /* The realtime stream sends continuous silent frames while idle;
+             * only cancel the cue if Muse actually starts speaking audibly. */
+            bool audible = false;
+            for (size_t i = 0; i < n; i++) {
+                if (out[i] > 64 || out[i] < -64) { audible = true; break; }
+            }
+            if (audible) {
+                suppressed_cue_pos = SUPPRESSED_CUE_SAMPLES;
+            } else {
+                n = fill_suppressed_cue(out, MUSE_AUDIO_CHUNK, &suppressed_cue_pos);
+            }
+        }
         if (n) {
             muse_vc_gate_playout(&c.gate, out, n, now, CALL_SPEAKER_LAG_US);
             muse_audio_write(out, n);

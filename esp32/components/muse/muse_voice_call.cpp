@@ -881,6 +881,12 @@ static void on_line(void *ctx, const char *line, size_t len)
             emit_caption(MUSE_VOICE_CALL_EV_HEARD, ev.text);
         }
         break;
+    case MUSE_VC_EV_INPUT_SUPPRESSED:
+        if (before) {
+            ESP_LOGI(TAG, "input suppressed (side speech)");
+            emit(MUSE_VOICE_CALL_EV_SUPPRESSED, nullptr);
+        }
+        break;
     case MUSE_VC_EV_RESPONSE_DONE: {
         char status[24] = "";
         if (ev.status.p) {

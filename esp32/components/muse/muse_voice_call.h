@@ -57,6 +57,7 @@ typedef enum {
     MUSE_VOICE_CALL_EV_REPLY,     /* text: the last words of Muse's reply */
     MUSE_VOICE_CALL_EV_HOLD,      /* Muse holds the input (switching it): the mic is ignored */
     MUSE_VOICE_CALL_EV_RESUME,
+    MUSE_VOICE_CALL_EV_SUPPRESSED,/* Muse ignored speech as side speech: no turn */
     MUSE_VOICE_CALL_EV_ENDED,     /* text: why. Nothing more comes for this call */
 } muse_voice_call_ev_t;
 
