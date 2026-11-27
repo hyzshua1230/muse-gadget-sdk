@@ -42,6 +42,9 @@
 #include "muse_motion.h"
 #include "muse_state.h"
 #include "muse_wakeword_glue.h"
+#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3 && CONFIG_MUSE_WAKEWORD_ENABLE && CONFIG_MUSE_REALTIME_VOICE
+#include "muse_wake_ack_pcm.h"
+#endif
 #include "muse_wifi.h"
 #if CONFIG_MUSE_VOICE_SOFTWARE_AEC
 #include "muse_aec.h"
@@ -1540,7 +1543,7 @@ static size_t fill_suppressed_cue(int16_t *dst, size_t max_frames, size_t *pos)
     return max_frames;
 }
 
-static void run_call(bool ptt, size_t waking_chunks)
+static void run_call(bool ptt, size_t waking_chunks, bool play_wake_ack)
 {
     static int16_t out[MUSE_AUDIO_CHUNK];
     static const int16_t silence[MUSE_AUDIO_CHUNK];
@@ -1550,6 +1553,10 @@ static void run_call(bool ptt, size_t waking_chunks)
     bool ended = false;
     size_t suppressed_cue_pos = SUPPRESSED_CUE_SAMPLES;
     int64_t suppressed_cue_last_us = 0;
+    uint32_t cap_fail = 0, tx_drop = 0, max_loop_ms = 0;
+    int64_t call_start_us = esp_timer_get_time();
+    int64_t ack_end_us = 0;
+    bool ready_logged = false;
     atomic_store(&s_ptt_call, ptt);
     call_view(MUSE_VOICE_VIEW_CONNECTING);
     muse_input_clear_call_pending(s_press_mark);
@@ -1576,18 +1583,40 @@ static void run_call(bool ptt, size_t waking_chunks)
             c.awaiting |= muse_voice_call_audio(s_chunk, MUSE_AUDIO_CHUNK);
         }
     } else muse_voice_call_start();
+#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3 && CONFIG_MUSE_WAKEWORD_ENABLE && CONFIG_MUSE_REALTIME_VOICE
+    if (play_wake_ack) {
+        muse_state_set_caption("我在听，请说...");
+        if (muse_settings_speaker_on() && muse_settings_volume() > 0) {
+            muse_audio_write(k_wake_ack_pcm, k_wake_ack_frames);
+            muse_audio_write(silence, MUSE_AUDIO_CHUNK);
+            vTaskDelay(pdMS_TO_TICKS(120));
+        }
+        ack_end_us = esp_timer_get_time();
+    }
+#else
+    (void)play_wake_ack;
+#endif
     while (!ended) {
         call_input(&c);
         unsigned press = c.press;
         bool capture_window = c.held || c.release_until;
         bool captured = muse_audio_read(s_chunk, MUSE_AUDIO_CHUNK) == ESP_OK;
+        if (!captured) cap_fail++;
+        int64_t loop_t0 = esp_timer_get_time();
         call_input(&c);   /* UP permits the last syllable; DOWN invalidates this read */
-        int64_t now = esp_timer_get_time();
+        int64_t now = loop_t0;
         muse_voice_call_ev_t ev;
         while ((ev = muse_voice_call_event(text, sizeof(text))) != MUSE_VOICE_CALL_EV_NONE) {
             switch (ev) {
             case MUSE_VOICE_CALL_EV_READY:
                 c.live = true;
+                if (!ready_logged && ack_end_us > 0) {
+                    int ack_ms = (int)((ack_end_us - call_start_us) / 1000);
+                    int post_ms = now > ack_end_us ? (int)((now - ack_end_us) / 1000) : 0;
+                    ESP_LOGI(TAG, "wake->live timing: ack=%d ms post_ack_wait=%d ms total=%d ms",
+                             ack_ms, post_ms, (int)((now - call_start_us) / 1000));
+                    ready_logged = true;
+                }
                 muse_state_set_caption(ptt ? "HOLD YELLOW TO TALK" : "IN A CALL - PRESS TO HANG UP");
                 break;
             case MUSE_VOICE_CALL_EV_HEARD:
@@ -1635,7 +1664,10 @@ static void run_call(bool ptt, size_t waking_chunks)
                    !aec &&
 #endif
                    muse_vc_gate_mic_open(&c.gate, now);
-        if (mic) mic = muse_voice_call_audio(s_chunk, MUSE_AUDIO_CHUNK);
+        if (mic) {
+            mic = muse_voice_call_audio(s_chunk, MUSE_AUDIO_CHUNK);
+            if (!mic) tx_drop++;
+        }
         if (ptt && mic) {
             c.awaiting = true;
             if (c.release_until) {
@@ -1728,8 +1760,12 @@ static void run_call(bool ptt, size_t waking_chunks)
                              view == MUSE_VOICE_VIEW_LISTENING ? mic_level : 0);
         if (ptt && status.overflow) muse_state_set_caption("MIC BUFFER FULL - RELEASE AND RETRY");
         else if (ptt && status.reply_lost) muse_state_set_caption("REPLY MISSED - HOLD TO TRY AGAIN");
+        uint32_t loop_ms = (uint32_t)((esp_timer_get_time() - loop_t0) / 1000);
+        if (loop_ms > max_loop_ms) max_loop_ms = loop_ms;
         if (c.hung_up && now > c.give_up) break;
     }
+    ESP_LOGI(TAG, "call loop summary: cap_fail=%u tx_drop=%u max_loop_ms=%u",
+             (unsigned)cap_fail, (unsigned)tx_drop, (unsigned)max_loop_ms);
     finish_release(&c);
     /* ENDED closes the network, not the speaker queue. Drain its bounded
      * tail without reopening the mic; a new press only interrupts this tail. */
@@ -1919,7 +1955,7 @@ static void voice_task(void *arg)
             pending_down = false;
             muse_input_clear_call_pending(s_press_mark);
             if (muse_voice_call_ready()) {
-                run_call(false, 0);
+                run_call(false, 0, true);
             } else {
                 if (!muse_wifi_connected()) muse_wifi_apply();
                 go_idle(not_ready_reason());
@@ -1931,7 +1967,7 @@ static void voice_task(void *arg)
 #endif
         if (ptt && !synthetic) {   /* a wake word turn is a voice note, not a call */
             pending_down = false;
-            if (muse_voice_call_ready()) run_call(true, wake ? s_pre_fill : 0);
+            if (muse_voice_call_ready()) run_call(true, wake ? s_pre_fill : 0, false);
             else {
                 muse_input_clear_call_pending(s_press_mark);
                 if (!muse_wifi_connected()) muse_wifi_apply();
@@ -1968,7 +2004,7 @@ static void voice_task(void *arg)
             /* Other boards retain tap-to-call beside holding for a note. */
             if (result == NOTE_TAP && s_press_input_epoch == muse_input_call_epoch()
                 && muse_voice_call_ready()) {
-                run_call(false, 0);
+                run_call(false, 0, false);
                 pre_reset();
                 continue;
             }
@@ -2016,6 +2052,8 @@ esp_err_t muse_voice_start(QueueHandle_t queue)
     s_queue = queue;
     s_pre = heap_caps_malloc(PRE_CAP_CHUNKS * sizeof(pre_chunk_t), MUSE_BIG_CAPS);
     if (!s_pre || muse_audio_init(muse_settings_volume(), muse_settings_mic_gain()) != ESP_OK) {
+        free(s_pre);
+        s_pre = NULL;
         muse_state_set_mode(MUSE_MODE_ERROR);
         muse_state_set_caption("AUDIO INIT FAILED");
         return ESP_FAIL;
@@ -2025,6 +2063,8 @@ esp_err_t muse_voice_start(QueueHandle_t queue)
                                         MUSE_BIG_CAPS) != pdPASS) {
         /* Without the task nothing would ever rest the codecs, which
          * muse_audio_init() left open: on the Watcher that's ~33 mA. */
+        free(s_pre);
+        s_pre = NULL;
         muse_audio_power(false);
         muse_state_set_mode(MUSE_MODE_ERROR);
         muse_state_set_caption("AUDIO INIT FAILED");

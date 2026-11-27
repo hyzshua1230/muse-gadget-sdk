@@ -40,7 +40,7 @@
 #include "muse_settings.h"
 #include "muse_state.h"
 #include "muse_voice.h"
-#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3
+#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3 && !CONFIG_MUSE_REALTIME_VOICE
 #include "muse_wake_ack_pcm.h"
 #endif
 #include "muse_wakeword.h"
@@ -67,6 +67,8 @@ static muse_wakeword_core_t s_core;
  * tail, so neither needs a lock. Only whole chunks are ever written. */
 static StreamBufferHandle_t s_tap;
 static volatile uint32_t s_tap_drops;   /* frames; voice_task only writes */
+static atomic_llong s_tap_push_us;      /* timestamp of newest chunk pushed to s_tap */
+static int64_t s_last_queue_us, s_last_infer_us; /* wake task only: timing of last tick */
 /* voice_task only: its numbered copy of the last 32 chunks it tapped,
  * for the recorder's backlog (muse_wakeword_take_backlog). */
 static muse_ww_history_t s_hist;
@@ -177,6 +179,7 @@ void muse_wakeword_on_audio(const int16_t *pcm, size_t frames)
      * partial, so check first. Space only grows between the check and the
      * send (this is the only writer). On overload the newest chunk drops. */
     if (xStreamBufferSpacesAvailable(s_tap) >= ITEM_BYTES) {
+        atomic_store(&s_tap_push_us, esp_timer_get_time());
         xStreamBufferSend(s_tap, item, ITEM_BYTES, 0);
     } else {
         s_tap_drops += frames;
@@ -275,31 +278,37 @@ static void tick(const muse_wakeword_input_t *in)
         s_capture_chunks++;
     }
     if (before == MUSE_WW_IDLE && now == MUSE_WW_ARMED) {
-        ESP_LOGI(TAG, "wake heard (runner=%s), listening for speech", muse_wakeword_runner_kind());
+        ESP_LOGI(TAG, "wake heard (runner=%s): queue=%ld ms infer=%ld ms tap_drops=%" PRIu32,
+                 muse_wakeword_runner_kind(), (long)(s_last_queue_us / 1000), (long)(s_last_infer_us / 1000),
+                 s_tap_drops);
         s_arm_gen = atomic_load(&s_disables);
         muse_state_set_asleep(false);   /* like a talk press: the prompt must be seen */
 #if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3
         muse_state_set_caption("我在听，请说...");
-        if (muse_settings_speaker_on() && muse_settings_volume() > 0) {
-            static const int16_t silence[MUSE_AUDIO_CHUNK] = { 0 };
-            muse_audio_write(k_wake_ack_pcm, k_wake_ack_frames);
-            muse_audio_write(silence, MUSE_AUDIO_CHUNK);
-            /* Drain the prompt's acoustic echo so VAD/realtime mic doesn't pick it up. */
-            vTaskDelay(pdMS_TO_TICKS(120));
-            xStreamBufferReset(s_tap);
-            muse_ww_ring_clear(&s_pre);
-            s_have_seq = false;
-        }
         s_armed_us = esp_timer_get_time();
 #if CONFIG_MUSE_REALTIME_VOICE
-        /* Hand off straight to a hands-free realtime voice call for low latency. */
+        /* Hand off immediately so run_call() starts /voice/realtime in parallel
+         * while playing the offline Chinese ack prompt (zero extra connect wait). */
         muse_wakeword_core_abort(&s_core);
         ww_runner_reset(s_runner);
+        xStreamBufferReset(s_tap);
+        muse_ww_ring_clear(&s_pre);
+        s_have_seq = false;
         if (!post_ptt(MUSE_PTT_DOWN)) {
             ESP_LOGW(TAG, "wake: failed to start realtime call");
             muse_state_set_caption("%s", "");
         }
         return;
+#else
+        if (muse_settings_speaker_on() && muse_settings_volume() > 0) {
+            static const int16_t silence[MUSE_AUDIO_CHUNK] = { 0 };
+            muse_audio_write(k_wake_ack_pcm, k_wake_ack_frames);
+            muse_audio_write(silence, MUSE_AUDIO_CHUNK);
+            vTaskDelay(pdMS_TO_TICKS(120));
+            xStreamBufferReset(s_tap);
+            muse_ww_ring_clear(&s_pre);
+            s_have_seq = false;
+        }
 #endif
 #else
         muse_state_set_caption("HEY MUSE HEARD - SPEAK NOW");
@@ -460,7 +469,11 @@ static muse_wakeword_input_t next_input(const int16_t *pcm)
         .playback = s_applied_playback || s_applied_ptt_turn,
         .enabled = s_applied_enabled,
     };
+    int64_t t_inf0 = esp_timer_get_time();
+    int64_t push_us = atomic_load(&s_tap_push_us);
+    s_last_queue_us = (push_us > 0 && t_inf0 > push_us) ? (t_inf0 - push_us) : 0;
     in.event = ww_runner_feed(s_runner, pcm, MUSE_AUDIO_CHUNK);
+    s_last_infer_us = esp_timer_get_time() - t_inf0;
     return in;
 }
 

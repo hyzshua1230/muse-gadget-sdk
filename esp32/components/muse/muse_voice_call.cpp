@@ -225,6 +225,10 @@ static uint32_t s_st;                /* status bits (session's copy) */
 static int64_t s_wall_offset_ms;
 static bool s_wall_known;
 static uint32_t s_bad_lines, s_bad_audio, s_dropped_audio, s_frames_out;
+static int64_t s_stat_rx_last_us;
+static uint32_t s_stat_max_rx_gap_ms;
+static std::atomic<uint32_t> s_stat_underruns{0};
+static std::atomic<uint32_t> s_stat_min_avail{UINT32_MAX};
 
 static int64_t now_us(void)
 {
@@ -475,11 +479,13 @@ static bool run(uint32_t acts, bool allow_stop_drain = true)
         } else {
             strlcpy(why, muse_vc_end_caption(s_call.reason), sizeof(why));
         }
+        uint32_t min_avail = s_stat_min_avail.load();
         ESP_LOGI(TAG, "call %s ended: %s after %.1fs; %u audio frames played, %u dropped, %u bad audio, "
-                      "%u bad lines, %u long lines skipped",
+                      "%u bad lines, %u long lines skipped; underrun=%u max_rx_gap=%u ms min_avail=%u B",
                  s_call.call_id, muse_vc_end_caption(s_call.reason), (now - s_call.start_us) / 1e6,
                  (unsigned)s_frames_out, (unsigned)s_dropped_audio, (unsigned)s_bad_audio, (unsigned)s_bad_lines,
-                 (unsigned)s_lines.skipped);
+                 (unsigned)s_lines.skipped, (unsigned)s_stat_underruns.load(), (unsigned)s_stat_max_rx_gap_ms,
+                 min_avail == UINT32_MAX ? 0u : (unsigned)min_avail);
         s_media_id = s_end_id = 0;
         emit(MUSE_VOICE_CALL_EV_ENDED, why);
     }
@@ -813,6 +819,13 @@ static void play(const muse_vc_event_t &ev, int64_t now)
     }
     if (audible) {
         muse_vc_call_activity(&s_call, now);
+        if (s_stat_rx_last_us > 0) {
+            int64_t gap_ms = (now - s_stat_rx_last_us) / 1000;
+            if (gap_ms > 0 && (uint32_t)gap_ms > s_stat_max_rx_gap_ms) {
+                s_stat_max_rx_gap_ms = (uint32_t)gap_ms;
+            }
+        }
+        s_stat_rx_last_us = now;
     }
     size_t bytes = (size_t)n * sizeof(int16_t);
     if (!bytes) {
@@ -863,8 +876,12 @@ static void on_line(void *ctx, const char *line, size_t len)
     /* In a push-to-talk call, reply captions only while Muse answers the last hold. */
     bool captions = !s_ptt || muse_vc_reply_gate_captions(s_gate);
     switch (ev.kind) {
+    case MUSE_VC_EV_SPEECH_STARTED:
+        s_stat_rx_last_us = 0;
+        break;
     case MUSE_VC_EV_RESPONSE_CREATED:
         s_reply[0] = '\0';
+        s_stat_rx_last_us = 0;
         break;
     case MUSE_VC_EV_REPLY_TEXT:
         if (before && captions) {
@@ -888,6 +905,7 @@ static void on_line(void *ctx, const char *line, size_t len)
         }
         break;
     case MUSE_VC_EV_RESPONSE_DONE: {
+        s_stat_rx_last_us = 0;
         char status[24] = "";
         if (ev.status.p) {
             muse_vc_json_unescape(ev.status, status, sizeof(status));
@@ -1102,6 +1120,10 @@ static bool begin_call(uint32_t gen)
     s_drop = false;
     s_end_was_sent = s_end_final = false;
     s_bad_lines = s_bad_audio = s_dropped_audio = s_frames_out = 0;
+    s_stat_rx_last_us = 0;
+    s_stat_max_rx_gap_ms = 0;
+    s_stat_underruns.store(0);
+    s_stat_min_avail.store(UINT32_MAX);
     char path[96];
     snprintf(path, sizeof(path), "/voice/realtime?call_id=%s", id);
     s_media_id = muse_session_call_open(true, path, "application/x-ndjson; charset=utf-8", admission, false);
@@ -1573,8 +1595,18 @@ extern "C" size_t muse_voice_call_read(int16_t *pcm, size_t frames, bool *flushe
             s_out_primed = true;
         }
     }
+    uint32_t st_now = s_status.load();
+    bool reply_active = (st_now & (ST_REPLY_OPEN | ST_REPLY_DONE)) == ST_REPLY_OPEN;
+    if (reply_active) {
+        uint32_t cur_avail = (uint32_t)xStreamBufferBytesAvailable(s_out);
+        uint32_t prev_min = s_stat_min_avail.load();
+        if (cur_avail < prev_min) s_stat_min_avail.store(cur_avail);
+    }
     size_t got = xStreamBufferReceive(s_out, pcm, frames * sizeof(int16_t), 0) / sizeof(int16_t);
     if (!got) {
+        if (reply_active) {
+            s_stat_underruns.fetch_add(1);
+        }
         s_out_primed = false;
         s_out_last_avail = 0;
     }
