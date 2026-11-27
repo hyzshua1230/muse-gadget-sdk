@@ -82,6 +82,8 @@ static int s_text_default = MUSE_TEXT_SMALL;
 #if CONFIG_MUSE_AVATAR_SYNC
 static atomic_uint s_avatar_source;
 #endif
+static atomic_int s_ui_lang;
+static atomic_bool s_ui_lang_loaded;
 
 #define LOCKED(body) do { xSemaphoreTake(s_lock, portMAX_DELAY); body; xSemaphoreGive(s_lock); } while (0)
 
@@ -540,3 +542,30 @@ void muse_settings_set_photo_notes(bool on)
     save_u8("photo_notes", on);
 }
 #endif
+
+int muse_settings_ui_lang(void)
+{
+    if (!atomic_load(&s_ui_lang_loaded)) {
+#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3 && CONFIG_MUSE_CJK_FONT
+        int def = 1;
+#else
+        int def = 0;
+#endif
+        uint8_t b = (uint8_t)def;
+        if (s_nvs && nvs_get_u8(s_nvs, "ui_lang", &b) == ESP_OK && b <= 1) {
+            atomic_store(&s_ui_lang, (int)b);
+        } else {
+            atomic_store(&s_ui_lang, def);
+        }
+        atomic_store(&s_ui_lang_loaded, true);
+    }
+    return atomic_load(&s_ui_lang);
+}
+
+void muse_settings_set_ui_lang(int lang)
+{
+    lang = lang ? 1 : 0;
+    atomic_store(&s_ui_lang, lang);
+    atomic_store(&s_ui_lang_loaded, true);
+    save_u8("ui_lang", (uint8_t)lang);
+}

@@ -92,6 +92,9 @@ void muse_settings_set_face_down_quiet(bool on);
  * it's chosen, the screen's own default (muse_settings_set_text_size_default). */
 enum { MUSE_TEXT_XSMALL, MUSE_TEXT_SMALL, MUSE_TEXT_MEDIUM, MUSE_TEXT_LARGE, MUSE_TEXT_XLARGE, MUSE_TEXT_SIZES };
 int muse_settings_text_size(void);
+/* UI language: 0 = English, 1 = Chinese (when CONFIG_MUSE_CJK_FONT). */
+int muse_settings_ui_lang(void);
+void muse_settings_set_ui_lang(int lang);
 /* The UI's size for a person who hasn't chosen one: what the screen showed
  * before the setting existed. Not saved. */
 void muse_settings_set_text_size_default(int size);

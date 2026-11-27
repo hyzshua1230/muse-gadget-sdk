@@ -175,7 +175,7 @@ static lv_obj_t *s_text_back;
 
 /* Screen text in Brazilian Portuguese (muse_lang.c); the other languages
  * keep these pages in English. */
-#if CONFIG_MUSE_UI_LANG_PT_BR
+#if CONFIG_MUSE_UI_LANG_PT_BR || CONFIG_MUSE_CJK_FONT
 #define T(en) muse_lang_menu(en)
 #else
 #define T(en) (en)
@@ -1475,6 +1475,17 @@ static void on_text_size(lv_event_t *e)
     }
 }
 
+#if CONFIG_MUSE_CJK_FONT
+static void on_lang_sw(lv_event_t *e)
+{
+    bool zh = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
+    muse_settings_set_ui_lang(zh ? 1 : 0);
+    muse_state_set_caption("RESTARTING...");
+    vTaskDelay(pdMS_TO_TICKS(150));
+    esp_restart();
+}
+#endif
+
 /* Reply text size, under Brightness, on screens whose replies follow it. */
 static void text_size_row(lv_obj_t *list)
 {
@@ -1551,6 +1562,9 @@ static void build_sound_page(lv_obj_t *tile)
     if (!muse_board->epaper) {
         text_size_row(list);
     }
+#if CONFIG_MUSE_CJK_FONT
+    switch_row(list, "中文界面 / Chinese", muse_settings_ui_lang() == 1, on_lang_sw);
+#endif
     if (s_vol_val) set_val(s_vol_val, "%d%%", muse_settings_volume());
     set_val(s_gain_val, "%d dB", muse_settings_mic_gain() / 3 * 3);
 }

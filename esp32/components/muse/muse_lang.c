@@ -15,6 +15,7 @@
  */
 
 #include "muse_lang.h"
+#include "muse_settings.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -613,6 +614,188 @@ const lv_font_t *muse_lang_montserrat(const lv_font_t *font)
     return font;
 }
 #else
+#if CONFIG_MUSE_CJK_FONT && !CONFIG_MUSE_UI_FREEINK
+static const muse_lang_entry_t STATUS_ZH[] = {
+    { "WAKING UP", "启动中" },
+    { "READY", "就绪" },
+    { "LISTENING", "聆听中" },
+    { "THINKING", "思考中" },
+    { "WORKING", "处理中" },
+    { "SPEAKING", "播报中" },
+    { "ERROR", "异常" },
+    { "GOODBYE", "再见" },
+    { "WI-FI OFF", "Wi-Fi已关" },
+    { "SET UP WI-FI", "请配Wi-Fi" },
+    { "NO WI-FI", "无Wi-Fi" },
+    { "RECONNECTING", "重连中" },
+    { "CONNECTING", "连接中" },
+    { "IN A CALL", "通话中" },
+    { "USB POWER", "USB供电" },
+    { "CHARGING %d%%", "充电 %d%%" },
+    { "BATTERY %d%%", "电量 %d%%" },
+};
+
+static const muse_lang_entry_t MESSAGES_ZH[] = {
+    { "WAKING UP...", "正在启动..." },
+    { "LISTENING...", "正在聆听..." },
+    { "RECORDING...", "正在录音..." },
+    { "LISTENING %.1fs", "聆听 %.1fs" },
+    { "RECORDING %.1fs", "录音 %.1fs" },
+    { "SENDING VOICE NOTE", "正在发送语音..." },
+    { "NOTE SENT - WAITING FOR MUSE", "已发送，等待回复..." },
+    { "HOLD LONGER TO TALK", "请长按说话" },
+    { "RECORD A LONGER NOTE", "请多说一点" },
+    { "MICROPHONE ERROR - TRY AGAIN", "麦克风异常，请重试" },
+    { "SET UP MUSE FIRST", "请先配对 Muse" },
+    { "NO WI-FI", "无 Wi-Fi 连接" },
+    { "AUDIO INIT FAILED", "音频初始化失败" },
+    { "MUSE HAS AN ANSWER", "Muse 有新回复" },
+    { "NO REPLY YET", "暂无回复" },
+    { "ONE MOMENT...", "请稍候..." },
+    { "CAN'T REACH MUSE", "无法连接 Muse" },
+    { "MUSE NOT SET UP", "Muse 未配置" },
+    { "LOST CONNECTION TO MUSE", "与 Muse 断开连接" },
+    { "NO REPLY FROM MUSE", "Muse 未回复" },
+    { "DIDN'T CATCH THAT", "没听清，请再说一遍" },
+    { "DIDN'T CATCH THAT - TRY AGAIN", "没听清，请再说一遍" },
+    { "CONNECTING TO MUSE...", "正在连接 Muse..." },
+    { "HANGING UP...", "正在挂断..." },
+    { "IN A CALL - PRESS TO HANG UP", "通话中 - 短按挂断" },
+    { "SPEAKER ON", "扬声器已开" },
+    { "SPEAKER OFF", "扬声器已静音" },
+    { "RESTARTING...", "正在重启..." },
+    { "RESETTING...", "正在重置..." },
+    { "SELF-TEST RUNNING...", "正在硬件自检..." },
+};
+
+static const muse_lang_entry_t MENU_ZH[] = {
+    { "SETTINGS", "系统设置" },
+    { "Wi-Fi", "无线网络" },
+    { "WI-FI", "无线网络" },
+    { "Muse", "Muse 服务" },
+    { "MUSE", "Muse 服务" },
+    { "Bluetooth", "蓝牙" },
+    { "BLUETOOTH", "蓝牙" },
+    { "Sound", "声音与显示" },
+    { "SOUND", "声音与显示" },
+    { "Screen", "屏幕显示" },
+    { "SCREEN", "屏幕显示" },
+    { "Sleep", "休眠与体感" },
+    { "AUTO-SLEEP", "休眠与体感" },
+    { "Auto-sleep", "自动息屏" },
+    { "Battery", "电池" },
+    { "BATTERY", "电池" },
+    { "Power", "电源" },
+    { "POWER", "电源" },
+    { "Status", "状态" },
+    { "STATUS", "状态" },
+    { "Apps", "应用" },
+    { "Run apps", "运行应用" },
+    { "Speaker", "扬声器" },
+    { "Volume", "音量" },
+    { "Mic gain", "麦克风增益" },
+    { "Mic level", "麦克风电平" },
+    { "Wake word", "语音唤醒" },
+    { "Wake sensitivity", "唤醒灵敏度" },
+    { "Brightness", "屏幕亮度" },
+    { "Text size", "字幕字号" },
+    { "Lift to wake", "抬手亮屏" },
+    { "Face-down quiet", "倒扣静音" },
+    { "Low", "低" },
+    { "Medium", "中" },
+    { "High", "高" },
+    { "Small", "小" },
+    { "Large", "大" },
+    { "Extra small", "特小" },
+    { "Extra large", "特大" },
+    { "On", "开启" },
+    { "Off", "关闭" },
+    { "Connected", "已连接" },
+    { "Online", "在线" },
+    { "Offline", "离线" },
+    { "Ready", "就绪" },
+    { "Muted", "静音" },
+    { "Never", "永不" },
+    { "30 seconds", "30 秒" },
+    { "1 minute", "1 分钟" },
+    { "2 minutes", "2 分钟" },
+    { "5 minutes", "5 分钟" },
+    { "10 minutes", "10 分钟" },
+    { "Back", "返回" },
+    { "Close", "关闭" },
+    { "Save", "保存" },
+    { "Cancel", "取消" },
+    { LV_SYMBOL_EYE_CLOSE "  Sleep now", LV_SYMBOL_EYE_CLOSE "  立即息屏" },
+    { LV_SYMBOL_POWER "  Power off", LV_SYMBOL_POWER "  关机" },
+    { LV_SYMBOL_REFRESH "  Restart", LV_SYMBOL_REFRESH "  重启设备" },
+    { LV_SYMBOL_REFRESH "  Scan for networks", LV_SYMBOL_REFRESH "  扫描网络" },
+    { "Other network...", "其他网络..." },
+    { "Saved networks", "已保存网络" },
+    { "Test connection", "测试连接" },
+    { "Reset pairing", "重置配对" },
+    { "Listens for \"Hey Muse\". Low: noisy rooms; Medium: balanced; High: quiet rooms.", "监听“Hey Muse”唤醒。低：嘈杂环境；中：日常平衡；高：安静环境。" },
+    { "Turn the screen off after Muse has been idle for:", "设备空闲多久后自动息屏：" },
+    { "Tap the screen or press either button to wake.", "点击屏幕或按按键唤醒。" },
+};
+
+static const char *lookup_zh(const muse_lang_entry_t *t, size_t n, const char *en)
+{
+    if (!en || muse_settings_ui_lang() == 0) return en;
+    for (size_t i = 0; i < n; i++) {
+        if (!strcmp(t[i].en, en)) return t[i].text;
+    }
+    return en;
+}
+
+const char *muse_lang_status(const char *en)
+{
+    return lookup_zh(STATUS_ZH, sizeof(STATUS_ZH) / sizeof(STATUS_ZH[0]), en);
+}
+
+const char *muse_lang_message(const char *en)
+{
+    return lookup_zh(MESSAGES_ZH, sizeof(MESSAGES_ZH) / sizeof(MESSAGES_ZH[0]), en);
+}
+
+const char *muse_lang_menu(const char *en)
+{
+    return lookup_zh(MENU_ZH, sizeof(MENU_ZH) / sizeof(MENU_ZH[0]), en);
+}
+
+#if CONFIG_MUSE_CJK_FONT_NOTO
+LV_FONT_DECLARE(muse_font_cjk_noto_16)
+#define ZH_CJK_FONT muse_font_cjk_noto_16
+#else
+LV_FONT_DECLARE(muse_font_cjk_16)
+#define ZH_CJK_FONT muse_font_cjk_16
+#endif
+
+const lv_font_t *muse_lang_montserrat(const lv_font_t *font)
+{
+    static const lv_font_t *const BASES[] = {
+#if LV_FONT_MONTSERRAT_12
+        &lv_font_montserrat_12,
+#endif
+        &lv_font_montserrat_14,
+#if LV_FONT_MONTSERRAT_16
+        &lv_font_montserrat_16,
+#endif
+        &lv_font_montserrat_20,
+        &lv_font_montserrat_28,
+    };
+    static lv_font_t copies[sizeof(BASES) / sizeof(BASES[0])];
+    for (size_t i = 0; i < sizeof(BASES) / sizeof(BASES[0]); i++) {
+        if (font == BASES[i]) {
+            if (!copies[i].get_glyph_dsc) {
+                copies[i] = *font;
+                copies[i].fallback = &ZH_CJK_FONT;
+            }
+            return &copies[i];
+        }
+    }
+    return font;
+}
+#else
 const char *muse_lang_status(const char *en)
 {
     return en;
@@ -635,6 +818,7 @@ const lv_font_t *muse_lang_montserrat(const lv_font_t *font)
 }
 #endif
 #endif
+#endif
 
 #if !CONFIG_MUSE_UI_FREEINK
 #if CONFIG_MUSE_LATIN_FONT
@@ -643,6 +827,20 @@ LV_FONT_DECLARE(muse_font_latin_16)
 
 const lv_font_t *muse_lang_label_font(const char *text, const lv_font_t *plain)
 {
+#if CONFIG_MUSE_CJK_FONT && !CONFIG_MUSE_UI_LANG_VI && !CONFIG_MUSE_UI_LANG_PT_BR
+    if (text) {
+        for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
+            if (*p >= 0x80) {
+                static lv_font_t cjk_label;
+                if (!cjk_label.get_glyph_dsc) {
+                    cjk_label = lv_font_unscii_16;
+                    cjk_label.fallback = &ZH_CJK_FONT;
+                }
+                return &cjk_label;
+            }
+        }
+    }
+#endif
 #if CONFIG_MUSE_LATIN_FONT
     if (muse_text_has_latin(text)) {
         return &muse_font_latin_16;
