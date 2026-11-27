@@ -1486,6 +1486,13 @@ static void on_lang_sw(lv_event_t *e)
 }
 #endif
 
+static void on_selftest_btn(lv_event_t *e)
+{
+    (void)e;
+    muse_voice_request_selftest();
+    muse_ui_show_face();
+}
+
 /* Reply text size, under Brightness, on screens whose replies follow it. */
 static void text_size_row(lv_obj_t *list)
 {
@@ -1565,6 +1572,7 @@ static void build_sound_page(lv_obj_t *tile)
 #if CONFIG_MUSE_CJK_FONT
     switch_row(list, "中文界面 / Chinese", muse_settings_ui_lang() == 1, on_lang_sw);
 #endif
+    button(list, "Hardware self-test", COLOR_ACCENT, on_selftest_btn, NULL);
     if (s_vol_val) set_val(s_vol_val, "%d%%", muse_settings_volume());
     set_val(s_gain_val, "%d dB", muse_settings_mic_gain() / 3 * 3);
 }
