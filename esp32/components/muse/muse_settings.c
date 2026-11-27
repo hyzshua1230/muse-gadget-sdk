@@ -466,6 +466,8 @@ esp_err_t muse_settings_set_hatch_token(const char *token, bool append)
  * muse_wakeword_init() after muse_settings_init(). Default off: listening is
  * an explicit opt-in. */
 static bool s_wakeword_on, s_wakeword_loaded;
+static int s_wakeword_sens = 1;
+static bool s_wakeword_sens_loaded;
 
 bool muse_settings_wakeword_on(void)
 {
@@ -483,6 +485,35 @@ void muse_settings_set_wakeword_on(bool on)
     s_wakeword_loaded = true;
     save_u8("ww_on", on);
     notify(MUSE_SETTING_WAKEWORD);
+}
+
+int muse_settings_wakeword_sensitivity(void)
+{
+    if (!s_wakeword_sens_loaded) {
+#if CONFIG_MUSE_WAKEWORD_SENSITIVITY_LOW
+        int def = 0;
+#elif CONFIG_MUSE_WAKEWORD_SENSITIVITY_HIGH
+        int def = 2;
+#else
+        int def = 1;
+#endif
+        uint8_t b = (uint8_t)def;
+        if (nvs_get_u8(s_nvs, "ww_sens", &b) == ESP_OK && b <= 2) {
+            s_wakeword_sens = b;
+        } else {
+            s_wakeword_sens = def;
+        }
+        s_wakeword_sens_loaded = true;
+    }
+    return s_wakeword_sens;
+}
+
+void muse_settings_set_wakeword_sensitivity(int level)
+{
+    level = clampi(level, 0, 2);
+    s_wakeword_sens = level;
+    s_wakeword_sens_loaded = true;
+    save_u8("ww_sens", (uint8_t)level);
 }
 #endif
 

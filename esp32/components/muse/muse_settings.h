@@ -102,6 +102,7 @@ bool muse_settings_voice_notes(void);
 void muse_settings_set_voice_notes(bool on);
 #if CONFIG_MUSE_WAKEWORD_ENABLE
 bool muse_settings_wakeword_on(void);   /* hands-free listening opt-in; default off */
+int muse_settings_wakeword_sensitivity(void); /* 0=low, 1=default(medium), 2=high */
 #endif
 /* With CONFIG_MUSE_APP_VIEW, Apps in Settings (off until the person turns
  * them on): whether the gadget runs the apps their Muse makes. Changing it
@@ -130,6 +131,7 @@ void muse_settings_set_wifi_on(bool on);
 void muse_settings_set_ble_on(bool on);
 #if CONFIG_MUSE_WAKEWORD_ENABLE
 void muse_settings_set_wakeword_on(bool on);
+void muse_settings_set_wakeword_sensitivity(int level);
 #endif
 /* A network name is remembered first among the saved ones and joined now;
  * an empty ssid forgets every saved network. */

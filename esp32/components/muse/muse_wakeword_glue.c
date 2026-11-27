@@ -89,6 +89,7 @@ static bool s_started;
  * s_playback, s_ptt_turn and s_pending_* muse_voice; s_applied_* and the
  * rest the wake task. */
 static volatile bool s_enabled;      /* desired listening opt-in */
+static volatile int s_sensitivity = 1; /* desired sensitivity: 0=low, 1=default, 2=high */
 /* Disable generation: bumped by every disable. A press carries the value
  * from when its wake was heard, and muse_voice drops the turn once it
  * moves (muse_wakeword_turn_wanted): audio already streamed has left, but
@@ -100,6 +101,7 @@ static volatile bool s_playback;     /* desired: own-voice playback active */
 static volatile bool s_ptt_turn;     /* desired: physical PTT turn recording */
 static atomic_bool s_pending_down, s_pending_up;   /* physical, from muse_voice */
 static volatile bool s_applied_enabled;   /* wake task applies; taps/status read */
+static int s_applied_sensitivity = 1;     /* wake task only */
 static bool s_applied_playback;           /* wake task only */
 static bool s_applied_ptt_turn;           /* wake task only */
 static muse_wakeword_stats_t s_stats_snap;   /* wake task writes, status reads */
@@ -119,6 +121,19 @@ const char *muse_wakeword_runner_kind(void)
 bool muse_wakeword_enabled(void)
 {
     return s_started && s_enabled;
+}
+
+int muse_wakeword_sensitivity(void)
+{
+    return s_started ? s_sensitivity : muse_settings_wakeword_sensitivity();
+}
+
+void muse_wakeword_set_sensitivity(int level)
+{
+    if (level < 0) level = 0;
+    if (level > 2) level = 2;
+    muse_settings_set_wakeword_sensitivity(level);
+    s_sensitivity = level;
 }
 
 bool muse_wakeword_turn_wanted(uint32_t disables)
@@ -410,6 +425,11 @@ static void apply_requests(void)
             ww_runner_reset(s_runner);
         }
     }
+    int sens = s_sensitivity;
+    if (sens != s_applied_sensitivity) {
+        s_applied_sensitivity = sens;
+        ww_runner_set_sensitivity(s_runner, (ww_sensitivity_t)sens);
+    }
 }
 
 static void snapshot_status(void)
@@ -505,15 +525,12 @@ esp_err_t muse_wakeword_init(QueueHandle_t queue)
     s_hist_slots = heap_caps_malloc(MUSE_WAKEWORD_BACKLOG_CHUNKS * sizeof(*s_hist_slots), MUSE_BIG_CAPS);
     int16_t *pre_storage = heap_caps_malloc(PRE_FRAMES * sizeof(int16_t), MUSE_BIG_CAPS);
     s_snap = heap_caps_malloc(PRE_FRAMES * sizeof(int16_t), MUSE_BIG_CAPS);
+    int init_sens = muse_settings_wakeword_sensitivity();
+    s_sensitivity = init_sens;
+    s_applied_sensitivity = init_sens;
     ww_config_t cfg = {
         .sample_rate_hz = MUSE_AUDIO_RATE,
-#if CONFIG_MUSE_WAKEWORD_SENSITIVITY_LOW
-        .sensitivity = WW_SENSITIVITY_LOW,
-#elif CONFIG_MUSE_WAKEWORD_SENSITIVITY_HIGH
-        .sensitivity = WW_SENSITIVITY_HIGH,
-#else
-        .sensitivity = WW_SENSITIVITY_DEFAULT,
-#endif
+        .sensitivity = (ww_sensitivity_t)init_sens,
         .vad = WW_VAD_ENERGY,
     };
     s_runner = (s_tap && s_hist_slots && pre_storage && s_snap) ? ww_runner_create(&cfg) : NULL;

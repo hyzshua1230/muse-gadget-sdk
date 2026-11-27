@@ -149,7 +149,7 @@ static lv_obj_t *s_notes_sw;
 static lv_obj_t *s_spk_sw, *s_vol_val, *s_vol_sl, *s_gain_val, *s_gain_sl, *s_bright_val, *s_bright_sl, *s_mic_bar, *s_mic_val;
 static lv_obj_t *s_text_val, *s_text_sl;
 #if CONFIG_MUSE_WAKEWORD_ENABLE
-static lv_obj_t *s_wake_sw;
+static lv_obj_t *s_wake_sw, *s_wake_sens_sl, *s_wake_sens_val;
 #endif
 
 /* Sleep page. */
@@ -1449,6 +1449,23 @@ static const char *const TEXT_SIZE_NAMES[MUSE_TEXT_SIZES] = {
     "Extra small", "Small", "Medium", "Large", "Extra large",
 };
 
+#if CONFIG_MUSE_WAKEWORD_ENABLE
+static const char *const WAKE_SENS_NAMES[3] = {
+    "Low", "Medium", "High",
+};
+
+static void on_wake_sens(lv_event_t *e)
+{
+    int v = lv_slider_get_value(s_wake_sens_sl);
+    if (v < 0) v = 0;
+    if (v > 2) v = 2;
+    set_text(s_wake_sens_val, WAKE_SENS_NAMES[v]);
+    if (lv_event_get_code(e) == LV_EVENT_RELEASED) {
+        muse_wakeword_set_sensitivity(v);
+    }
+}
+#endif
+
 static void on_text_size(lv_event_t *e)
 {
     int v = lv_slider_get_value(s_text_sl);
@@ -1514,7 +1531,13 @@ static void build_sound_page(lv_obj_t *tile)
 
 #if CONFIG_MUSE_WAKEWORD_ENABLE
     s_wake_sw = switch_row(list, "Wake word", muse_wakeword_enabled(), on_wake_sw);
-    note(list, "Listens for \"Hey Muse\" so you can start a voice note without holding the talk button.");
+    {
+        int sens = muse_wakeword_sensitivity();
+        if (sens < 0 || sens > 2) sens = 1;
+        s_wake_sens_sl = slider(list, "Wake sensitivity", 0, 2, sens, &s_wake_sens_val, on_wake_sens);
+        set_text(s_wake_sens_val, WAKE_SENS_NAMES[sens]);
+    }
+    note(list, "Listens for \"Hey Muse\". Low: noisy rooms; Medium: balanced; High: quiet rooms.");
 #endif
 #if CONFIG_MUSE_PHOTO_NOTES
     switch_row(list, "Photo with voice notes", muse_settings_photo_notes(), on_photo_sw);
@@ -1557,6 +1580,13 @@ static void tick_sound(void)
     bool wake_on = muse_wakeword_enabled();   /* also toggled by the menu, serial, wakeword.disable */
     if (s_wake_sw && wake_on != lv_obj_has_state(s_wake_sw, LV_STATE_CHECKED)) {
         lv_obj_set_state(s_wake_sw, LV_STATE_CHECKED, wake_on);
+    }
+    if (s_wake_sens_sl && !lv_slider_is_dragged(s_wake_sens_sl)) {
+        int sens = muse_wakeword_sensitivity();
+        if (sens >= 0 && sens <= 2 && lv_slider_get_value(s_wake_sens_sl) != sens) {
+            lv_slider_set_value(s_wake_sens_sl, sens, LV_ANIM_OFF);
+            set_text(s_wake_sens_val, WAKE_SENS_NAMES[sens]);
+        }
     }
 #endif
     if (muse_board->epaper) return;

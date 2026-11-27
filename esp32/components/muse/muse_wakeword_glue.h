@@ -70,6 +70,8 @@ void muse_wakeword_note_ptt(bool down);
  * tick (disabling closes any hands-free capture in progress). */
 void muse_wakeword_set_enabled(bool on);
 bool muse_wakeword_enabled(void);
+void muse_wakeword_set_sensitivity(int level);
+int muse_wakeword_sensitivity(void);
 /* Whether a hands-free turn whose press carries `disables` may still go:
  * false once listening was turned off after its wake was heard. */
 bool muse_wakeword_turn_wanted(uint32_t disables);
@@ -122,6 +124,8 @@ static inline void muse_wakeword_on_audio(const int16_t *pcm, size_t frames)
 static inline void muse_wakeword_note_ptt(bool down) { (void)down; }
 static inline void muse_wakeword_set_enabled(bool on) { (void)on; }
 static inline bool muse_wakeword_enabled(void) { return false; }
+static inline void muse_wakeword_set_sensitivity(int level) { (void)level; }
+static inline int muse_wakeword_sensitivity(void) { return 1; }
 static inline bool muse_wakeword_turn_wanted(uint32_t disables) { (void)disables; return false; }
 static inline bool muse_wakeword_listening(void) { return false; }
 static inline void muse_wakeword_set_playback(bool on) { (void)on; }
