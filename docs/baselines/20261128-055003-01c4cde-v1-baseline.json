@@ -1,0 +1,64 @@
+{
+  "timestamp": "2026-11-28T05:51:33",
+  "commit": "01c4cde",
+  "branch": "codex/lckfb-szpi-esp32s3-port",
+  "tag": "v1-baseline",
+  "duration_s": 90,
+  "wakes": [
+    {
+      "queue_ms": 0,
+      "infer_ms": 2,
+      "tap_drops": 0
+    },
+    {
+      "queue_ms": 0,
+      "infer_ms": 2,
+      "tap_drops": 0
+    }
+  ],
+  "wake_live": [
+    {
+      "ack_ms": 1674,
+      "post_ack_wait_ms": 2555,
+      "total_ms": 4229
+    },
+    {
+      "ack_ms": 1674,
+      "post_ack_wait_ms": 0,
+      "total_ms": 1674
+    }
+  ],
+  "calls": [
+    {
+      "live_ms": 2348,
+      "frames": 786,
+      "dropped": 0,
+      "bad_audio": 0,
+      "underrun": 0,
+      "max_rx_gap_ms": 844,
+      "min_avail_b": 0
+    },
+    {
+      "live_ms": 1126
+    }
+  ],
+  "loops": [
+    {
+      "cap_fail": 0,
+      "tx_drop": 0,
+      "max_loop_ms": 9
+    }
+  ],
+  "summary": {
+    "wakes": 2,
+    "wake_queue_avg_ms": 0.0,
+    "wake_infer_avg_ms": 2.0,
+    "post_ack_wait_avg_ms": 1277.5,
+    "calls": 2,
+    "call_live_avg_ms": 1737.0,
+    "total_underruns": 0,
+    "total_dropped": 0,
+    "max_rx_gap_ms": 844,
+    "max_loop_ms": 9
+  }
+}
