@@ -23,6 +23,17 @@
 
 float ww_detector_cutoff(ww_sensitivity_t sensitivity)
 {
+#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3
+    switch (sensitivity) {
+    case WW_SENSITIVITY_LOW:
+        return 0.06f;
+    case WW_SENSITIVITY_HIGH:
+        return 0.018f;
+    case WW_SENSITIVITY_DEFAULT:
+    default:
+        return 0.025f;
+    }
+#else
     switch (sensitivity) {
     case WW_SENSITIVITY_LOW:
         return 0.26f;
@@ -30,12 +41,9 @@ float ww_detector_cutoff(ww_sensitivity_t sensitivity)
         return 0.13f;
     case WW_SENSITIVITY_DEFAULT:
     default:
-#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3
-        return 0.05f;
-#else
         return 0.22f;
-#endif
     }
+#endif
 }
 
 void ww_detector_init(ww_detector_t *detector, ww_sensitivity_t sensitivity)
