@@ -98,7 +98,7 @@ static const char *TAG = "muse_voice";
 #define RETRY_MAX_US (120LL * 1000000)
 #define STALL_US (30LL * 1000000)               /* Muse took none of a note this long: give up */
 #define ACK_WAIT_US (30LL * 1000000)            /* asleep, waiting for the VM to have a note */
-#define REPLY_COMPLETE_HOLD_MS 300
+#define REPLY_COMPLETE_HOLD_MS CONFIG_MUSE_VOICE_REPLY_HOLD_MS
 #define REPLY_COMPLETE_POLL_MS 10
 #define REPLY_AUDIO_GAP_US 200000   /* tolerate brief decoder/network gaps and the speaker's DMA tail */
 
@@ -1412,7 +1412,11 @@ static bool can_record(void)
 /* Calls: how far the speaker runs behind a write, and how long the mic stays
  * shut after Muse's voice stops (these boards have no echo cancellation). */
 #define CALL_SPEAKER_LAG_US 120000
+#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3
+#define CALL_TAIL_US 600000
+#else
 #define CALL_TAIL_US 300000
+#endif
 #define CALL_END_WAIT_US (20LL * 1000000)   /* hung up: wait this long for the call to wind down */
 #define CALL_RELEASE_US 120000            /* bounded capture lag, as for voice notes */
 
@@ -1848,6 +1852,22 @@ static void voice_task(void *arg)
         }
         muse_wifi_power(MUSE_WIFI_FULL);
 #if CONFIG_MUSE_REALTIME_VOICE
+#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3
+        if (synthetic) {
+            /* Wake word launches a hands-free realtime call directly for lowest latency. */
+            pending_down = false;
+            muse_input_clear_call_pending(s_press_mark);
+            if (muse_voice_call_ready()) {
+                run_call(false, 0);
+            } else {
+                if (!muse_wifi_connected()) muse_wifi_apply();
+                go_idle(not_ready_reason());
+            }
+            muse_wakeword_turn_ended();
+            pre_reset();
+            continue;
+        }
+#endif
         if (ptt && !synthetic) {   /* a wake word turn is a voice note, not a call */
             pending_down = false;
             if (muse_voice_call_ready()) run_call(true, wake ? s_pre_fill : 0);

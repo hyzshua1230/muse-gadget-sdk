@@ -1500,13 +1500,30 @@ extern "C" bool muse_voice_call_audio(const int16_t *pcm, size_t frames)
 
 extern "C" size_t muse_voice_call_read(int16_t *pcm, size_t frames, bool *flushed)
 {
+#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3
+    static constexpr size_t PREBUF_BYTES = MUSE_VC_MIC_RATE * 2 * 800 / 1000; /* 800 ms overseas jitter cushion */
+    static constexpr int64_t PREBUF_STALL_US = 350000; /* release short replies/tails after 350 ms idle */
+    static bool s_out_primed = false;
+    static size_t s_out_last_avail = 0;
+    static int64_t s_out_stall_us = 0;
+
+#endif
+
     *flushed = false;
     if (!s_out) {
+#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3
+        s_out_primed = false;
+        s_out_last_avail = 0;
+#endif
         return 0;
     }
     uint32_t req = s_flush_req.load();
     if (req != s_flush_ack.load()) {
         drain_out();
+#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3
+        s_out_primed = false;
+        s_out_last_avail = 0;
+#endif
         s_flush_ack.store(req);
         *flushed = true;
         return 0;
@@ -1517,6 +1534,10 @@ extern "C" size_t muse_voice_call_read(int16_t *pcm, size_t frames, bool *flushe
          * start the session never took (replaced first) leaves its press
          * unacked, and a hands-free call after it mustn't wait on that. */
         drain_out();   /* empty again whatever the session wrote before it stopped */
+#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3
+        s_out_primed = false;
+        s_out_last_avail = 0;
+#endif
         if (s_press_ack.load() == press) {
             s_press_clean.store(press);
         }
@@ -1524,7 +1545,37 @@ extern "C" size_t muse_voice_call_read(int16_t *pcm, size_t frames, bool *flushe
         v_press_told = press;
         return 0;
     }
+#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3
+    if (!s_out_primed) {
+        size_t avail = xStreamBufferBytesAvailable(s_out);
+        if (!avail) {
+            s_out_last_avail = 0;
+            return 0;
+        }
+        if (avail >= PREBUF_BYTES) {
+            s_out_primed = true;
+        } else {
+            int64_t now = now_us();
+            if (avail != s_out_last_avail) {
+                s_out_last_avail = avail;
+                s_out_stall_us = now;
+                return 0;
+            }
+            if (now - s_out_stall_us < PREBUF_STALL_US) {
+                return 0;
+            }
+            s_out_primed = true;
+        }
+    }
+    size_t got = xStreamBufferReceive(s_out, pcm, frames * sizeof(int16_t), 0) / sizeof(int16_t);
+    if (!got) {
+        s_out_primed = false;
+        s_out_last_avail = 0;
+    }
+    return got;
+#else
     return xStreamBufferReceive(s_out, pcm, frames * sizeof(int16_t), 0) / sizeof(int16_t);
+#endif
 }
 
 extern "C" muse_voice_call_ev_t muse_voice_call_event(char *text, size_t cap)

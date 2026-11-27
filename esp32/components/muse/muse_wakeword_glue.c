@@ -40,6 +40,9 @@
 #include "muse_settings.h"
 #include "muse_state.h"
 #include "muse_voice.h"
+#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3
+#include "muse_wake_ack_pcm.h"
+#endif
 #include "muse_wakeword.h"
 #include "ww_runner.h"
 
@@ -258,10 +261,35 @@ static void tick(const muse_wakeword_input_t *in)
     }
     if (before == MUSE_WW_IDLE && now == MUSE_WW_ARMED) {
         ESP_LOGI(TAG, "wake heard (runner=%s), listening for speech", muse_wakeword_runner_kind());
-        s_armed_us = esp_timer_get_time();
         s_arm_gen = atomic_load(&s_disables);
         muse_state_set_asleep(false);   /* like a talk press: the prompt must be seen */
+#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3
+        muse_state_set_caption("我在听，请说...");
+        if (muse_settings_speaker_on() && muse_settings_volume() > 0) {
+            static const int16_t silence[MUSE_AUDIO_CHUNK] = { 0 };
+            muse_audio_write(k_wake_ack_pcm, k_wake_ack_frames);
+            muse_audio_write(silence, MUSE_AUDIO_CHUNK);
+            /* Drain the prompt's acoustic echo so VAD/realtime mic doesn't pick it up. */
+            vTaskDelay(pdMS_TO_TICKS(120));
+            xStreamBufferReset(s_tap);
+            muse_ww_ring_clear(&s_pre);
+            s_have_seq = false;
+        }
+        s_armed_us = esp_timer_get_time();
+#if CONFIG_MUSE_REALTIME_VOICE
+        /* Hand off straight to a hands-free realtime voice call for low latency. */
+        muse_wakeword_core_abort(&s_core);
+        ww_runner_reset(s_runner);
+        if (!post_ptt(MUSE_PTT_DOWN)) {
+            ESP_LOGW(TAG, "wake: failed to start realtime call");
+            muse_state_set_caption("%s", "");
+        }
+        return;
+#endif
+#else
         muse_state_set_caption("HEY MUSE HEARD - SPEAK NOW");
+        s_armed_us = esp_timer_get_time();
+#endif
     }
     if (act & MUSE_WW_ACTION_POST_PTT_DOWN) {
         /* The seed is the pre-roll through this chunk (at most 1 s). The

@@ -764,6 +764,53 @@ endif
             (about 220 KB), which still covers a push-to-talk turn. Board
             overlays with 2 MB of PSRAM turn it on.
 
+    config MUSE_HATCH_BUFFER_WAV_NOTE
+        bool "Buffer voice note WAV until release before uploading"
+        depends on MUSE_HATCH && SPIRAM
+        default n
+        help
+            Keep the recorded voice note WAV in PSRAM until the talk button is
+            released, patch its RIFF and data chunk sizes to the actual length,
+            and then stream it up. Useful for backends or transcribers that
+            require an exact WAV header duration, at the cost of extra upload
+            latency after release and ~640 KB of PSRAM.
+
+    config MUSE_HATCH_WAIT_AFTER_NOTICE
+        bool "Keep waiting for delta replies after a detached waiting notice"
+        depends on MUSE_HATCH
+        default n
+        help
+            When a paired VM finishes a slow reply using delta messages after
+            sending a waiting notice, keep routing those deltas to the active
+            turn up to the normal voice turn cap instead of settling early.
+
+    config MUSE_VOICE_REPLY_HOLD_MS
+        int "Reply caption hold time after playback completes (ms)"
+        depends on MUSE_ENABLED
+        range 300 15000
+        default 300
+        help
+            How long to keep the final reply caption visible on the display
+            after reply audio finishes before returning to idle.
+
+    config MUSE_QWEN_TTS
+        bool "Speak Voice Note replies with Qwen TTS"
+        depends on MUSE_HATCH && SPIRAM
+        default n
+        help
+            Synthesize Voice Note text replies using Alibaba DashScope
+            qwen3-tts-flash and play the 24 kHz WAV response on the speaker.
+            Falls back to silent caption pacing when the speaker is muted,
+            the API key is absent, or TTS is disabled in device settings.
+            Configure the key and enable TTS through the USB console.
+
+    config MUSE_QWEN_TTS_VOICE
+        string "Qwen TTS voice name"
+        depends on MUSE_QWEN_TTS
+        default "Cherry"
+        help
+            Voice identifier sent to qwen3-tts-flash (for example Cherry).
+
     config CAPABILITIES_REGISTRY
         bool
         help

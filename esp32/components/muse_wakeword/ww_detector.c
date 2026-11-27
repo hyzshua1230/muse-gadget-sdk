@@ -17,6 +17,9 @@
 #include "ww_detector.h"
 
 #include <string.h>
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
 
 float ww_detector_cutoff(ww_sensitivity_t sensitivity)
 {
@@ -27,7 +30,11 @@ float ww_detector_cutoff(ww_sensitivity_t sensitivity)
         return 0.13f;
     case WW_SENSITIVITY_DEFAULT:
     default:
+#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3
+        return 0.05f;
+#else
         return 0.22f;
+#endif
     }
 }
 

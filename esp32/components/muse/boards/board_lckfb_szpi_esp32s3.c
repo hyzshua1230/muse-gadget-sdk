@@ -215,8 +215,11 @@ static void set_brightness(int pct)
         /* The panel backlight is active low. Hold each endpoint at a steady level. */
         err = ledc_stop(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, pct <= 0);
     } else {
-        err = ledc_set_duty_and_update(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0,
-                                      (100 - pct) * 1024 / 100, 0);
+        uint32_t duty = (uint32_t)(100 - pct) * 1024 / 100;
+        err = ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, duty);
+        if (err == ESP_OK) {
+            err = ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+        }
     }
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "backlight %d%%: %s", pct, esp_err_to_name(err));
@@ -270,11 +273,14 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *speaker, esp_codec_dev_handl
     const audio_codec_ctrl_if_t *mic_ctrl = audio_codec_new_i2c_ctrl(&i2c);
     ESP_RETURN_ON_FALSE(data && speaker_ctrl && mic_ctrl, ESP_ERR_NO_MEM, TAG, "codec interfaces");
 
-    /* The codec's open/close sequence controls the amp, including the first open. */
+    /* The codec's open/close sequence controls the amp, including the first open.
+     * Negative pa_gain compensates for the quiet NS4150B/speaker path by adding
+     * +12 dB on ES8311 DAC_REG32 (70% -> +0.6 dB, 100% -> +15.6 dB; max +32 dB). */
     static const audio_codec_gpio_if_t pa = { .setup = pa_setup, .set = pa_set };
     es8311_codec_cfg_t dac = {
         .ctrl_if = speaker_ctrl, .gpio_if = &pa, .codec_mode = ESP_CODEC_DEV_WORK_MODE_DAC,
         .pa_pin = EXPANDER_PA_EN, .use_mclk = true,
+        .hw_gain = { .pa_voltage = 5.0f, .codec_dac_voltage = 3.3f, .pa_gain = -12.0f },
     };
     /* With two Philips slots, route only MIC1. MIC3 is the PA loopback. */
     es7210_codec_cfg_t adc = { .ctrl_if = mic_ctrl, .mic_selected = ES7210_SEL_MIC1 };

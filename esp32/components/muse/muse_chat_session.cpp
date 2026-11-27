@@ -93,6 +93,9 @@ extern "C" {
 #if CONFIG_MUSE_RESEND_NOTES
 #include "muse_resend.h"
 #endif
+#if CONFIG_MUSE_QWEN_TTS
+#include "muse_qwen_tts.h"
+#endif
 
 #include <xplat/noise/core/ClientSession.h>
 #include <xplat/noise/core/PsaCryptoBackend.h>
@@ -117,6 +120,12 @@ static const char *TAG = "muse_chat_session";
 #define MP3_BUF (128 * 1024)
 #define IN_BYTES (MIC_RATE * 2 * 2)        /* 2 s of mic backlog while connecting */
 #define OUT_BYTES (MIC_RATE * 2 * 1)       /* 1 s of decoded reply */
+#elif CONFIG_MUSE_QWEN_TTS
+/* Qwen TTS streams 24 kHz WAV directly instead of buffering MP3; keep MP3_BUF
+ * minimal (just above MP3_POLL_ROOM + MP3_HOLD) to leave PSRAM for WAV downloads. */
+#define MP3_BUF (80 * 1024)
+#define IN_BYTES (MIC_RATE * 2 * 4)
+#define OUT_BYTES (MIC_RATE * 2 * 2)
 #else
 #define MP3_BUF (512 * 1024)
 #define IN_BYTES (MIC_RATE * 2 * 8)        /* 8 s of mic backlog while connecting */
@@ -129,6 +138,8 @@ static_assert(MP3_BUF > MP3_POLL_ROOM + MP3_HOLD, "reads would stall with the MP
 #define CAPTION_TEXT 1024                  /* a message's text, for captions timed to its speech */
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
 #define TEXT_MAX (32 * 1024)               /* the whole reply, kept for later review, in PSRAM */
+#elif CONFIG_MUSE_QWEN_TTS
+#define TEXT_MAX (8 * 1024)                /* ~2700 CJK chars per message, saves 192 KB PSRAM */
 #else
 #define TEXT_MAX CAPTION_TEXT
 #endif
@@ -162,6 +173,13 @@ static_assert(MP3_BUF > MP3_POLL_ROOM + MP3_HOLD, "reads would stall with the MP
 #define VOICE_NOTE 1
 #define NOTE_MAX_BYTES (MIC_RATE * 2 * 20) /* 20 s of 16 kHz PCM; Muse stops at 15 */
 #define NOTE_PART_BYTES (DICT_CHUNK_BYTES / 4 * 3)   /* staged PCM that base64s to one body chunk */
+
+#if CONFIG_MUSE_HATCH_BUFFER_WAV_NOTE
+// Keep the WAV until release so file-based transcribers receive its actual duration.
+#define NOTE_BUFFER_BYTES (MUSE_HATCH_WAV_HEADER + NOTE_MAX_BYTES)
+#else
+#define NOTE_BUFFER_BYTES NOTE_PART_BYTES
+#endif
 
 #define MAX_MSGS 8
 
@@ -249,6 +267,9 @@ struct msg_t {
     char tail[128];          /* its last characters, for the caption */
     bool done;
     tts_t tts;
+#if CONFIG_MUSE_QWEN_TTS
+    size_t tts_offset;       /* next UTF-8 byte offset for segmented Qwen TTS */
+#endif
     uint32_t pcm_start;      /* where its speech starts in the reply audio */
     uint32_t pcm_frames;     /* estimated duration, refined as MP3 completes */
     uint32_t pcm_end;        /* final queued cursor, including the caption hold */
@@ -331,6 +352,11 @@ struct pending_t {
  * there (the AIPI), so Wi-Fi setup and TLS have the internal RAM. */
 EXT_RAM_BSS_ATTR static turn_t s_turn;
 EXT_RAM_BSS_ATTR static pending_t s_pending;
+#if CONFIG_MUSE_QWEN_TTS
+static int16_t *s_qwen_pcm;
+static size_t s_qwen_frames, s_qwen_position;
+static bool s_qwen_requested;
+#endif
 static muse_options_t *s_option_send, *s_option_save;
 static bool s_option_sending;
 static int64_t s_option_state_us;
@@ -1128,6 +1154,13 @@ static void turn_finish(void)
                             "Check the Muse app before answering again.");
         s_option_sending = false;
     }
+#if CONFIG_MUSE_QWEN_TTS
+    muse_qwen_tts_cancel();
+    free(s_qwen_pcm);
+    s_qwen_pcm = nullptr;
+    s_qwen_frames = s_qwen_position = 0;
+    s_qwen_requested = false;
+#endif
     turn_reset_streams();
     s_turn.phase = P_IDLE;
     s_turn.dict_id = s_turn.chat_id = 0;
@@ -1280,18 +1313,24 @@ static bool pump_mic(void)
 /* ---- Turn: voice note ---- */
 
 /* Base64-encodes the staged PCM into one body chunk; `last` pads and closes the request. */
-static bool send_note_part(bool last)
+static bool send_note_bytes(const uint8_t *data, size_t len, bool last)
 {
     char *o = reinterpret_cast<char *>(s_turn.chunk);
-    o += muse_hatch_base64(s_turn.note, s_turn.note_len, o);
+    o += muse_hatch_base64(data, len, o);
     if (last) {
         memcpy(o, MUSE_HATCH_NOTE_TAIL, sizeof(MUSE_HATCH_NOTE_TAIL) - 1);
         o += sizeof(MUSE_HATCH_NOTE_TAIL) - 1;
     }
     size_t n = o - reinterpret_cast<char *>(s_turn.chunk);
     s_turn.body_sent += n;
-    s_turn.note_len = 0;
     return send_body(s_turn.chat_id, s_turn.chunk, n, last);
+}
+
+static bool send_note_part(bool last)
+{
+    size_t len = s_turn.note_len;
+    s_turn.note_len = 0;
+    return send_note_bytes(s_turn.note, len, last);
 }
 
 /*
@@ -1367,7 +1406,7 @@ static void photo_attach(char *photo, size_t len, uint32_t gen)
 static bool record_note(void)
 {
     for (;;) {
-        size_t room = NOTE_PART_BYTES - s_turn.note_len;
+        size_t room = NOTE_BUFFER_BYTES - s_turn.note_len;
         size_t left = NOTE_MAX_BYTES - s_turn.pcm_bytes;
         room = (room < left ? room : left) & ~(size_t)1;
         size_t got = room ? xStreamBufferReceive(s_in, s_turn.note + s_turn.note_len, room, 0) : 0;
@@ -1376,7 +1415,7 @@ static bool record_note(void)
         }
         s_turn.note_len += got;
         s_turn.pcm_bytes += got;
-        if (s_turn.note_len == NOTE_PART_BYTES && !send_note_part(false)) {
+        if (NOTE_BUFFER_BYTES == NOTE_PART_BYTES && s_turn.note_len == NOTE_PART_BYTES && !send_note_part(false)) {
             return false;
         }
     }
@@ -1389,6 +1428,29 @@ static bool record_note(void)
         turn_fail("DIDN'T CATCH THAT");   /* resets the half-sent request */
         return true;
     }
+#if CONFIG_MUSE_HATCH_BUFFER_WAV_NOTE
+    const uint32_t pcm_size = s_turn.pcm_bytes;
+    const uint32_t riff_size = pcm_size + MUSE_HATCH_WAV_HEADER - 8;
+    for (unsigned i = 0; i < 4; ++i) {
+        s_turn.note[4 + i] = (uint8_t)(riff_size >> (8 * i));
+        s_turn.note[40 + i] = (uint8_t)(pcm_size >> (8 * i));
+    }
+    size_t offset = 0;
+    while (s_turn.note_len - offset > NOTE_PART_BYTES) {
+        if (s_gen.load() != s_turn.gen) {
+            turn_finish();
+            return true;
+        }
+        if (!send_note_bytes(s_turn.note + offset, NOTE_PART_BYTES, false)) return false;
+        offset += NOTE_PART_BYTES;
+    }
+    s_turn.note_len -= offset;
+    memmove(s_turn.note, s_turn.note + offset, s_turn.note_len);
+    if (s_gen.load() != s_turn.gen) {
+        turn_finish();
+        return true;
+    }
+#endif
 #if CONFIG_MUSE_PHOTO_NOTES
     if (s_turn.photo) {
         if ((s_turn.note_len && !send_note_part(false)) || !send_note_photo()) {
@@ -2142,6 +2204,22 @@ static void start_tts(void)
         if (m.tts != TTS_QUEUED) {
             continue;
         }
+#if CONFIG_MUSE_QWEN_TTS
+        if (muse_settings_speaker_on() && s_turn.texts && strcmp(m.id, "local-notice") && muse_qwen_tts_ready()) {
+            m.pcm_start = s_turn.pcm_out;
+            m.pcm_frames = 0;
+            m.tts_offset = 0;
+            m.tts = TTS_ACTIVE;
+            s_turn.tts_msg = i;
+            s_turn.silent = false;
+            s_qwen_requested = false;
+            ESP_LOGI(TAG, "speaking message %s via Qwen TTS (%u chars)", m.id, (unsigned)m.len);
+            show_reply_start(m);
+            return;
+        }
+        ESP_LOGW(TAG, "Qwen TTS skipped: key=%d speaker=%d texts=%d",
+                 muse_qwen_tts_ready(), muse_settings_speaker_on(), s_turn.texts != nullptr);
+#endif
         /*
          * Replies are text, shown at reading pace: silence in place of speech
          * paces the captions and ends the turn. To speak them instead, send
@@ -2227,6 +2305,84 @@ static void decode(void)
         pace_silently();
         return;
     }
+#if CONFIG_MUSE_QWEN_TTS
+    if (!s_qwen_requested) {
+        msg_t &m = s_turn.msgs[s_turn.tts_msg];
+        char *begin = s_turn.texts + s_turn.tts_msg * TEXT_MAX + m.tts_offset;
+        if (!*begin) {
+            if (m.done) {
+                m.pcm_frames = s_turn.pcm_out - m.pcm_start;
+                m.pcm_end = s_turn.pcm_out;
+                m.tts = TTS_FINISHED;
+                s_turn.tts_msg = -1;
+            }
+            return;
+        }
+        char *end = begin;
+        char *sentence = nullptr;
+        unsigned chars = 0;
+        while (*end) {
+            if ((uint8_t(*end) & 0xc0) != 0x80 && chars++ == 120) break;
+            ++end;
+            if (chars >= 40u && (*end == '\n' || *end == '.' || *end == '!' || *end == '?' ||
+                !strncmp(end, "。", 3) || !strncmp(end, "！", 3) || !strncmp(end, "？", 3)))
+                sentence = end + (uint8_t(*end) < 128 ? 1 : 3);
+        }
+        if (sentence && *end) end = sentence;
+        char saved = *end;
+        *end = 0;
+        s_qwen_requested = muse_qwen_tts_start(begin, s_turn.gen);
+        *end = saved;
+        if (s_qwen_requested) {
+            m.tts_offset += end - begin;
+            s_turn.last_event_us = now_us();
+            ESP_LOGI(TAG, "Qwen speech segment queued: %u bytes", (unsigned)(end - begin));
+        }
+        return;
+    }
+    if (!s_qwen_pcm) {
+        int result = muse_qwen_tts_result(s_turn.gen, &s_qwen_pcm, &s_qwen_frames);
+        if (result < 0) {
+            ESP_LOGW(TAG, "Qwen TTS failed (%s); falling back to silent caption", muse_qwen_tts_error());
+            s_qwen_requested = false;
+            msg_t &m = s_turn.msgs[s_turn.tts_msg];
+            size_t shown = s_turn.texts ? CAPTION_LEN(s_turn.texts + s_turn.tts_msg * TEXT_MAX) : m.len;
+            m.pcm_start = s_turn.pcm_out;
+            m.pcm_frames = (uint32_t)(shown * MIC_RATE / TEXT_CHARS_PER_S);
+            s_turn.silent = true;
+            return;
+        }
+        if (!result) return;
+        s_qwen_position = 0;
+        resampler_init(&s_turn.down, 24000, MIC_RATE);
+        ESP_LOGI(TAG, "Qwen reply audio: 24000 Hz mono PCM16, %u frames", (unsigned)s_qwen_frames);
+    }
+    while (s_qwen_position < s_qwen_frames && xStreamBufferSpacesAvailable(s_out) >= 512) {
+        size_t count = s_qwen_frames - s_qwen_position;
+        if (count > 256) count = 256;
+        size_t n = resample(&s_turn.down, s_qwen_pcm + s_qwen_position, count, s_pcm16);
+        if (s_turn.gen != s_gen.load()) return;
+        mark(M_AUDIO);
+        xStreamBufferSend(s_out, s_pcm16, n * sizeof(int16_t), 0);
+        s_qwen_position += count;
+        s_turn.pcm_out += n;
+        if (n) s_turn.last_event_us = now_us();
+    }
+    if (s_qwen_position == s_qwen_frames) {
+        msg_t &m = s_turn.msgs[s_turn.tts_msg];
+        if (m.done && !s_turn.texts[s_turn.tts_msg * TEXT_MAX + m.tts_offset]) {
+            m.pcm_frames = s_turn.pcm_out - m.pcm_start;
+            m.pcm_end = s_turn.pcm_out;
+            m.tts = TTS_FINISHED;
+            s_turn.tts_msg = -1;
+        }
+        s_qwen_requested = false;
+        free(s_qwen_pcm);
+        s_qwen_pcm = nullptr;
+        s_qwen_frames = s_qwen_position = 0;
+    }
+    return;
+#endif
     /*
      * minimp3 only takes a frame once it can see the next one's header. Given
      * less, it resets and says to skip all of it, which drops speech and clicks.
@@ -2296,6 +2452,11 @@ static void check_turn(void)
         return;
     }
     bool text = s_turn.text;
+#if CONFIG_MUSE_HATCH_WAIT_AFTER_NOTICE
+    // The paired VM can finish a slow reply with deltas only. Keep routing those
+    // to the active turn after the waiting notice, up to the normal voice cap.
+    const bool waiting_after_notice = s_turn.detached && s_turn.nmsgs == 1;
+#endif
     bool complete = s_turn.nmsgs > 0;
     for (int i = 0; i < s_turn.nmsgs; i++) {
         if (!s_turn.msgs[i].done || s_turn.msgs[i].tts == TTS_QUEUED || s_turn.msgs[i].tts == TTS_ACTIVE) {
@@ -2306,7 +2467,11 @@ static void check_turn(void)
     if (t - s_turn.start_us > (text ? TEXT_TURN_CAP_US : TURN_CAP_US)) {
         ESP_LOGW(TAG, "turn hit the time cap");
         /* A voice turn that waited out the cap on a busy agent got no reply at all. */
-        if (!text && !s_turn.nmsgs) {
+        if (!text && (!s_turn.nmsgs
+#if CONFIG_MUSE_HATCH_WAIT_AFTER_NOTICE
+                      || waiting_after_notice
+#endif
+                     )) {
             turn_fail("NO REPLY FROM MUSE");
             return;
         }
@@ -2329,6 +2494,11 @@ static void check_turn(void)
     if (!complete) {
         return;
     }
+#if CONFIG_MUSE_HATCH_WAIT_AFTER_NOTICE
+    if (waiting_after_notice) {
+        return;
+    }
+#endif
     if (t - s_turn.last_event_us < SETTLE_US) {
         return;
     }
@@ -2536,7 +2706,7 @@ static bool on_frame(const DecodedServiceFrame &f)
 static bool poll_socket(void)
 {
     static HeaderView hdrs[16];
-    for (int budget = 0; budget < 8; budget++) {
+    for (int budget = 0; budget < 24; budget++) {
         /* Hold off while the MP3 buffer is nearly full: TCP pushes back on the VM. */
         if (s_turn.tts_msg >= 0 && MP3_BUF - s_turn.mp3_len < MP3_POLL_ROOM) {
             return true;
@@ -2865,7 +3035,7 @@ extern "C" void muse_hatch_start(void)
     s_out = xStreamBufferCreateWithCaps(OUT_BYTES, 1, MALLOC_CAP_SPIRAM);
     s_turn.chunk = static_cast<uint8_t *>(psram_alloc(DICT_CHUNK_BYTES + sizeof(MUSE_HATCH_NOTE_TAIL)));
     s_turn.mp3 = static_cast<uint8_t *>(psram_alloc(MP3_BUF));
-    s_turn.note = VOICE_NOTE ? static_cast<uint8_t *>(psram_alloc(NOTE_PART_BYTES)) : nullptr;
+    s_turn.note = VOICE_NOTE ? static_cast<uint8_t *>(psram_alloc(NOTE_BUFFER_BYTES)) : nullptr;
 #if CONFIG_MUSE_LATEST_REPLY
     s_turn.texts = static_cast<char *>(heap_caps_malloc(MAX_MSGS * TEXT_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!s_turn.texts) {

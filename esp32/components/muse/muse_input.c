@@ -60,6 +60,9 @@
 #include "muse_latest_reply.h"
 #endif
 #include "muse_voice.h"
+#if CONFIG_MUSE_QWEN_TTS
+#include "muse_qwen_tts.h"
+#endif
 #include "muse_wakeword_glue.h"
 #include "muse_wifi.h"
 #if CONFIG_MUSE_VIDEO
@@ -943,6 +946,10 @@ static void set_face(const char *name)
  */
 static bool console_command(char *line, bool whole)
 {
+#if CONFIG_MUSE_QWEN_TTS
+    if (whole && muse_qwen_tts_console(line)) return true;
+    if (!whole && !strncmp(line, "qwen.", 5)) return true;
+#endif
 #if CONFIG_MUSE_HATCH
     if (whole && muse_options_console(line)) {
         muse_state_poke();
