@@ -130,6 +130,10 @@ dependencies:
     version: "^1.0.6"
     rules:
       - if: "$CONFIG{MUSE_BOARD_ID} in [\"waveshare_s3_143\", \"lckfb_szpi_esp32s3\"]"
+  espressif/esp32-camera:
+    version: "^2.1.7"
+    rules:
+      - if: "$CONFIG{MUSE_BOARD_ID} == \"lckfb_szpi_esp32s3\""
   waveshare/esp_lcd_touch_cst9217:
     version: "^1.0.4"
     rules:

@@ -697,6 +697,8 @@ static const muse_lang_entry_t MENU_ZH[] = {
     { "Mic level", "麦克风电平" },
     { "Wake word", "语音唤醒" },
     { "Wake sensitivity", "唤醒灵敏度" },
+    { "Photo with voice notes", "语音留言附带拍照" },
+    { "Holding the talk button also takes a photo, which goes to Muse with your voice note.", "长按发语音留言时自动拍一张照片一并发给 Muse。" },
     { "Brightness", "屏幕亮度" },
     { "Text size", "字幕字号" },
     { "Lift to wake", "抬手亮屏" },

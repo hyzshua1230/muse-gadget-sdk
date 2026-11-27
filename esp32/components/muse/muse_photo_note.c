@@ -39,6 +39,10 @@
 #include "boards/watcher_camera.h"
 #define capture_base64 watcher_camera_capture
 #define capture_done watcher_camera_preview_close
+#elif CONFIG_MUSE_LCKFB_CAMERA
+#include "boards/lckfb_camera.h"
+#define capture_base64 lckfb_camera_capture
+#define capture_done lckfb_camera_done
 #endif
 
 static const char *TAG = "muse_photo";

@@ -77,6 +77,12 @@ static esp_err_t expander_set(uint8_t mask, bool high)
     return err;
 }
 
+esp_err_t lckfb_szpi_set_camera_power(bool on)
+{
+    /* PCA9557 IO2 is active-low PWDN: 0 = camera powered on, 1 = sleep. */
+    return expander_set(EXPANDER_CAMERA_PWDN, !on);
+}
+
 static esp_err_t init(void)
 {
     const i2c_master_bus_config_t bus = {

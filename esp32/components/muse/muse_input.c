@@ -43,6 +43,9 @@
 #include "muse_link.h"
 #include "muse_mem.h"
 #include "muse_motion.h"
+#if CONFIG_MUSE_LCKFB_CAMERA
+#include "boards/lckfb_camera.h"
+#endif
 #include "muse_menu.h"
 #if CONFIG_MUSE_MIRROR
 #include "muse_mirror.h"
@@ -1018,6 +1021,21 @@ static bool console_command(char *line, bool whole)
 #if CONFIG_MUSE_MOTION_GESTURES
     if (!strcmp(line, "motion")) {
         muse_motion_status();
+        return true;
+    }
+#endif
+#if CONFIG_MUSE_LCKFB_CAMERA
+    if (!strcmp(line, "camtest")) {
+        char *b64 = NULL;
+        const char *err = NULL;
+        bool ok = lckfb_camera_capture(&b64, &err);
+        lckfb_camera_done();
+        if (ok && b64) {
+            printf("@camtest ok=1 b64_len=%u\n", (unsigned)strlen(b64));
+            free(b64);
+        } else {
+            printf("@camtest ok=0 err=%s\n", err ? err : "failed");
+        }
         return true;
     }
 #endif

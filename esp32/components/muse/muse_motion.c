@@ -89,7 +89,10 @@ bool muse_motion_tick(uint32_t now)
     s_last_poll = now;
     muse_motion_sample_t a;
     esp_err_t err = muse_board->motion_read(&a);
-    if (err == ESP_ERR_NOT_FINISHED && (uint32_t)(now - s_last_sample) < 1000) return false;
+    /* Tolerate brief shared-I2C contention (e.g., DVP camera SCCB init) for up
+     * to 1 s before disabling motion gestures. */
+    if ((err == ESP_ERR_NOT_FINISHED || err == ESP_ERR_TIMEOUT) &&
+        (uint32_t)(now - s_last_sample) < 1000) return false;
     if (err != ESP_OK) {
         failed(err);
         return false;

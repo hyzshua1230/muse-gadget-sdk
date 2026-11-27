@@ -400,9 +400,18 @@ menu "Muse"
             memory and preview decoding shares CPU time with voice and Link.
             Leave disabled to build without camera support.
 
+    config MUSE_LCKFB_CAMERA
+        bool "LCKFB SZPI DVP camera"
+        depends on MUSE_BOARD_LCKFB_SZPI_ESP32S3
+        default n
+        help
+            Enables the LCKFB SZPI ESP32-S3 onboard DVP camera (GC0308/OV2640)
+            through esp32-camera, reusing the board's I2C_NUM_1 bus and PCA9557
+            camera PWDN pin.
+
     config MUSE_PHOTO_NOTES
         bool "Photo with voice notes"
-        depends on MUSE_WATCHER_CAMERA && MUSE_HATCH
+        depends on (MUSE_WATCHER_CAMERA || MUSE_LCKFB_CAMERA) && MUSE_HATCH
         default y
         help
             Adds "Photo with voice notes" to Settings, off until the person
