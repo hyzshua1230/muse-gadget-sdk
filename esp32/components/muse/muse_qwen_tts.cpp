@@ -64,7 +64,7 @@ bool muse_qwen_tts_console(const char *line)
         const char *key = line + 9;
         if (setting_key) {
             size_t len = strlen(key);
-            if (len >= KEY_CAPACITY || strspn(key, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_") != len) {
+            if (len >= KEY_CAPACITY || strspn(key, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_.") != len) {
                 err = ESP_ERR_INVALID_ARG;
             } else if (len) {
                 err = nvs_set_str(nvs, "api_key", key);
