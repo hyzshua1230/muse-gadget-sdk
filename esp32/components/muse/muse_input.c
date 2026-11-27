@@ -950,6 +950,10 @@ static bool console_command(char *line, bool whole)
     if (whole && muse_qwen_tts_console(line)) return true;
     if (!whole && !strncmp(line, "qwen.", 5)) return true;
 #endif
+    if (whole && !strcmp(line, "selftest")) {
+        muse_voice_request_selftest();
+        return true;
+    }
 #if CONFIG_MUSE_HATCH
     if (whole && muse_options_console(line)) {
         muse_state_poke();

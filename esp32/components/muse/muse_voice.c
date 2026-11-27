@@ -153,6 +153,7 @@ static volatile bool s_monitor;
 static volatile float s_monitor_db = -100.0f;
 static volatile bool s_chirp;
 static volatile bool s_loopback;
+static volatile bool s_selftest;
 static volatile bool s_mp3test;
 static atomic_int s_call_view;
 static atomic_bool s_ptt_call;
@@ -1828,7 +1829,7 @@ static void voice_task(void *arg)
             /* The wake word opt-in keeps the codecs powered. Not
              * muse_wakeword_listening(): it reads false while resting, and
              * briefly after a reply until the wake task applies playback off. */
-            bool rest = asleep && battery && !s_chirp && !s_mp3test && !s_loopback && !muse_wakeword_enabled();
+            bool rest = asleep && battery && !s_chirp && !s_mp3test && !s_loopback && !s_selftest && !muse_wakeword_enabled();
 #if HOLD_NOTES
             /* A press goes first: send_held() leaves it queued and returns
              * without backing off, so retrying before it's read would spin. */
@@ -1878,6 +1879,45 @@ static void voice_task(void *arg)
                 s_loopback = false;
                 muse_wakeword_set_playback(true);
                 muse_audio_loopback_test(muse_settings_volume());
+                muse_wakeword_set_playback(false);
+                pre_reset();
+            }
+            if (s_selftest) {
+                s_selftest = false;
+                muse_wakeword_set_playback(true);
+                muse_state_set_asleep(false);
+                muse_state_set_mode(MUSE_MODE_IDLE);
+                muse_state_set_caption("SELF-TEST RUNNING...");
+                int ok_chunks = 0;
+                int32_t peak = 0;
+                float sum_db = 0.0f;
+                for (int i = 0; i < 15; i++) {
+                    if (muse_audio_read(s_chunk, MUSE_AUDIO_CHUNK) == ESP_OK) {
+                        ok_chunks++;
+                        sum_db += muse_audio_dbfs(s_chunk, MUSE_AUDIO_CHUNK);
+                        for (size_t k = 0; k < MUSE_AUDIO_CHUNK; k++) {
+                            int32_t a = s_chunk[k] < 0 ? -(int32_t)s_chunk[k] : (int32_t)s_chunk[k];
+                            if (a > peak) peak = a;
+                        }
+                    }
+                }
+                bool mic_ok = (ok_chunks == 15 && peak > 0);
+                float mic_db = ok_chunks ? (sum_db / ok_chunks) : -100.0f;
+                muse_audio_chirp(2);
+                unsigned free_int = (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+                unsigned free_psram = (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+                const char *bname = (muse_board && muse_board->name) ? muse_board->name : "unknown";
+                muse_state_set_caption("SELFTEST %s | MIC %ddB | SPK CHIRP",
+                                       mic_ok ? "OK" : "MIC ERR", (int)mic_db);
+                printf("@selftest board=%s heap_int=%u heap_psram=%u vol=%d gain=%d "
+                       "mic=%s mic_db=%.1f mic_peak=%ld spk=chirp_manual boot_btn=manual ww=%d ww_sens=%d\n",
+                       bname, free_int, free_psram, muse_settings_volume(), muse_settings_mic_gain(),
+                       mic_ok ? "ok" : "fail", (double)mic_db, (long)peak,
+                       muse_wakeword_enabled() ? 1 : 0, muse_wakeword_sensitivity());
+                fflush(stdout);
+                ESP_LOGI(TAG, "selftest: board=%s mic=%s (%.1f dBFS, peak=%ld) int=%uK psram=%uK",
+                         bname, mic_ok ? "ok" : "fail", (double)mic_db, (long)peak,
+                         free_int / 1024u, free_psram / 1024u);
                 muse_wakeword_set_playback(false);
                 pre_reset();
             }
@@ -2109,6 +2149,12 @@ void muse_voice_request_loopback(void)
 void muse_voice_request_mp3test(void)
 {
     s_mp3test = true;
+    muse_state_nudge();
+}
+
+void muse_voice_request_selftest(void)
+{
+    s_selftest = true;
     muse_state_nudge();
 }
 

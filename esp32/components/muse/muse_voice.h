@@ -79,6 +79,10 @@ void muse_voice_request_loopback(void);
 /* Bench test: decodes and plays a built-in MP3 reply. */
 void muse_voice_request_mp3test(void);
 
+/* Offline board self-test: checks heap, mic capture, plays speaker chirp,
+ * and outputs a unified summary to both screen and serial console. */
+void muse_voice_request_selftest(void);
+
 /* Asleep with nothing to play: codecs off, Wi-Fi dozing. */
 bool muse_voice_resting(void);
 
