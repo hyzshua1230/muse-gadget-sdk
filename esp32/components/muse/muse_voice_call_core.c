@@ -682,12 +682,16 @@ bool muse_vc_parse_event(const char *line, size_t len, muse_vc_event_t *ev)
         if (get_string(line, len, "transcript", &ev->text)) {
             ev->kind = MUSE_VC_EV_REPLY_DONE;
         }
-    } else if (span_is(type, "conversation.item.input_audio_transcription.delta")) {
-        if (get_string(line, len, "delta", &ev->text)) {
+    } else if (span_is(type, "conversation.item.input_audio_transcription.delta") ||
+               span_is(type, "transcription.delta") ||
+               span_is(type, "hatch.voice.transcription.delta")) {
+        if (get_string(line, len, "delta", &ev->text) || get_string(line, len, "text", &ev->text)) {
             ev->kind = MUSE_VC_EV_USER_DELTA;
         }
-    } else if (span_is(type, "conversation.item.input_audio_transcription.completed")) {
-        if (get_string(line, len, "transcript", &ev->text)) {
+    } else if (span_is(type, "conversation.item.input_audio_transcription.completed") ||
+               span_is(type, "transcription.completed") ||
+               span_is(type, "hatch.voice.transcription.completed")) {
+        if (get_string(line, len, "transcript", &ev->text) || get_string(line, len, "text", &ev->text)) {
             ev->kind = MUSE_VC_EV_USER_TEXT;
         }
     } else if (span_is(type, "conversation.item.added")) {
