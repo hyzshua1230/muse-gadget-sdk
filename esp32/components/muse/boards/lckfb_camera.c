@@ -22,15 +22,33 @@
 #include "esp_camera.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
 #include "freertos/task.h"
 #include "img_converters.h"
 #include "mbedtls/base64.h"
+#include "muse_ui.h"
 
 static const char *TAG = "lckfb_cam";
 
+#define PREVIEW_TIMEOUT_MS 60000
+#define PREVIEW_FRAME_DELAY_MS 60
+#define SNAPSHOT_SHOW_MS 2000
+
 static bool s_inited;
 static atomic_bool s_busy;
+static atomic_bool s_preview_active;
+static atomic_bool s_preview_stop_req;
+
+static void deinit_camera(void)
+{
+    if (s_inited) {
+        (void)esp_camera_deinit();
+        (void)lckfb_szpi_set_camera_power(false);
+        s_inited = false;
+    }
+}
 
 static esp_err_t ensure_init(void)
 {
@@ -111,6 +129,78 @@ static char *to_base64(const uint8_t *jpg, size_t len)
     return out;
 }
 
+static void preview_task(void *arg)
+{
+    (void)arg;
+    if (ensure_init() != ESP_OK) {
+        ESP_LOGW(TAG, "preview init failed");
+        goto out;
+    }
+
+    muse_ui_camera_hint(true);
+    int64_t deadline = esp_timer_get_time() + (int64_t)PREVIEW_TIMEOUT_MS * 1000;
+    uint32_t frames = 0;
+
+    while (!atomic_load(&s_preview_stop_req) && esp_timer_get_time() < deadline) {
+        camera_fb_t *fb = esp_camera_fb_get();
+        if (fb) {
+            if (fb->format == PIXFORMAT_RGB565 && fb->buf && fb->width <= 320 && fb->height <= 240) {
+                muse_ui_image_draw(0, 0, (int)fb->width, (int)fb->height, (const uint16_t *)fb->buf);
+                frames++;
+            }
+            esp_camera_fb_return(fb);
+        }
+        vTaskDelay(pdMS_TO_TICKS(PREVIEW_FRAME_DELAY_MS));
+    }
+
+    ESP_LOGI(TAG, "preview closed after %u frames", (unsigned)frames);
+    muse_ui_camera_hint(false);
+    muse_ui_image_hide();
+
+out:
+    deinit_camera();
+    atomic_store(&s_preview_active, false);
+    atomic_store(&s_preview_stop_req, false);
+    atomic_store(&s_busy, false);
+    vTaskDeleteWithCaps(NULL);
+}
+
+bool lckfb_camera_preview_active(void)
+{
+    return atomic_load(&s_preview_active);
+}
+
+void lckfb_camera_preview_start(void)
+{
+    if (atomic_load(&s_preview_active) || atomic_exchange(&s_busy, true)) {
+        return;
+    }
+    atomic_store(&s_preview_stop_req, false);
+    atomic_store(&s_preview_active, true);
+    if (xTaskCreateWithCaps(preview_task, "cam_prev", 6144, NULL, 3, NULL,
+                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+        ESP_LOGW(TAG, "preview task create failed");
+        atomic_store(&s_preview_active, false);
+        atomic_store(&s_busy, false);
+    }
+}
+
+void lckfb_camera_preview_stop(void)
+{
+    if (atomic_load(&s_preview_active)) {
+        atomic_store(&s_preview_stop_req, true);
+    }
+}
+
+void lckfb_camera_preview_toggle(void)
+{
+    if (atomic_load(&s_preview_active)) {
+        lckfb_camera_preview_stop();
+    } else {
+        lckfb_camera_preview_start();
+    }
+}
+
 bool lckfb_camera_capture(char **jpeg_base64, const char **error)
 {
     if (!jpeg_base64 || !error) {
@@ -118,6 +208,15 @@ bool lckfb_camera_capture(char **jpeg_base64, const char **error)
     }
     *jpeg_base64 = NULL;
     *error = NULL;
+
+    /* If live preview is open, stop it cleanly before claiming the sensor. */
+    if (atomic_load(&s_preview_active)) {
+        lckfb_camera_preview_stop();
+        for (int i = 0; i < 30 && atomic_load(&s_busy); i++) {
+            vTaskDelay(pdMS_TO_TICKS(50));
+        }
+    }
+
     if (atomic_exchange(&s_busy, true)) {
         *error = "camera busy";
         return false;
@@ -129,7 +228,7 @@ bool lckfb_camera_capture(char **jpeg_base64, const char **error)
         goto out;
     }
 
-    /* Discard one stale frame so AEC/AWB settles after idle. */
+    /* Discard one stale frame so AEC/AWB settles after power-on. */
     camera_fb_t *stale = esp_camera_fb_get();
     if (stale) {
         esp_camera_fb_return(stale);
@@ -138,6 +237,13 @@ bool lckfb_camera_capture(char **jpeg_base64, const char **error)
     if (!fb) {
         *error = "camera capture failed";
         goto out;
+    }
+
+    /* Briefly display the captured frame on the LCD so the user can confirm framing. */
+    if (fb->format == PIXFORMAT_RGB565 && fb->buf && fb->width <= 320 && fb->height <= 240) {
+        if (muse_ui_image_draw(0, 0, (int)fb->width, (int)fb->height, (const uint16_t *)fb->buf)) {
+            muse_ui_image_hide_after(SNAPSHOT_SHOW_MS);
+        }
     }
 
     uint8_t *jpg = NULL;
@@ -163,16 +269,12 @@ bool lckfb_camera_capture(char **jpeg_base64, const char **error)
     ok = true;
 
 out:
-    if (s_inited) {
-        (void)esp_camera_deinit();
-        (void)lckfb_szpi_set_camera_power(false);
-        s_inited = false;
-    }
+    deinit_camera();
     atomic_store(&s_busy, false);
     return ok;
 }
 
 void lckfb_camera_done(void)
 {
-    /* Keep sensor initialized for fast subsequent captures. */
+    /* Capture already powered down the sensor; nothing extra to close. */
 }

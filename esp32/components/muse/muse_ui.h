@@ -66,7 +66,9 @@ int muse_ui_image_bits(void);
 void muse_ui_image_done(void);
 bool muse_ui_image_draw(int x, int y, int w, int h, const uint16_t *pixels);
 void muse_ui_image_hide(void);
-/* Watcher camera mode: shows an on-screen shutter hint over the live image. */
+/* Auto-hide the currently shown image after ms (0 cancels). Safe from any task. */
+void muse_ui_image_hide_after(uint32_t ms);
+/* Camera preview mode: shows an on-screen hint over the live image. */
 void muse_ui_camera_hint(bool visible);
 
 /* Bench testing, from any task: streams the screen over USB serial. */

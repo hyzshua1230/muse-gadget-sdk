@@ -80,6 +80,8 @@
 #endif
 #if CONFIG_MUSE_WATCHER_CAMERA
 #include "boards/watcher_camera.h"
+#elif CONFIG_MUSE_LCKFB_CAMERA
+#include "boards/lckfb_camera.h"
 #endif
 
 static const char *TAG = "muse_ui";
@@ -242,7 +244,7 @@ static lv_obj_t *s_talk_hint_lbl, *s_end_hint_lbl;
 #define CALL_HINT_OUT 26   /* px outwards from the rim icon's x: the 320 px avatar's sparkles reach ~125 */
 #endif
 static lv_obj_t *s_image;   /* display.draw_url, over the face */
-#if CONFIG_MUSE_WATCHER_CAMERA
+#if CONFIG_MUSE_WATCHER_CAMERA || CONFIG_MUSE_LCKFB_CAMERA
 static lv_obj_t *s_camera_hint;
 #endif
 static lv_image_dsc_t s_image_dsc;  /* its data is set once the image is shown */
@@ -250,6 +252,7 @@ static lv_image_dsc_t s_image_dsc;  /* its data is set once the image is shown *
  * held up by each frame; this guards the buffer and what changed in it. */
 static SemaphoreHandle_t s_image_mutex;
 static uint16_t *s_image_buf;
+static int64_t s_image_hide_at;
 static lv_area_t s_image_area;
 static bool s_image_dirty;
 static bool s_ready;
@@ -1784,6 +1787,7 @@ static void image_hide_locked(void)
         s_image_buf = NULL;
         s_image_dsc.data = NULL;
         s_image_dirty = false;
+        s_image_hide_at = 0;
     }
     xSemaphoreGive(s_image_mutex);
 }
@@ -1792,6 +1796,12 @@ static void image_hide_locked(void)
 static void image_sync(void)
 {
     xSemaphoreTake(s_image_mutex, portMAX_DELAY);
+    if (s_image_buf && s_image_hide_at && esp_timer_get_time() >= s_image_hide_at) {
+        s_image_hide_at = 0;
+        xSemaphoreGive(s_image_mutex);
+        image_hide_locked();
+        return;
+    }
     if (s_image_buf && !s_image_dsc.data) {
         s_image_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
         s_image_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
@@ -1820,15 +1830,24 @@ static void on_image_clicked(lv_event_t *e)
         watcher_camera_preview_toggle();
         return;
     }
+#elif CONFIG_MUSE_LCKFB_CAMERA
+    if (lckfb_camera_preview_active()) {
+        lckfb_camera_preview_stop();
+        return;
+    }
 #endif
     image_hide_locked();
 }
 
-#if CONFIG_MUSE_WATCHER_CAMERA
+#if CONFIG_MUSE_WATCHER_CAMERA || CONFIG_MUSE_LCKFB_CAMERA
 static void on_camera_hint_clicked(lv_event_t *e)
 {
     (void)e;
+#if CONFIG_MUSE_WATCHER_CAMERA
     if (watcher_camera_preview_active()) watcher_camera_preview_toggle();
+#elif CONFIG_MUSE_LCKFB_CAMERA
+    if (lckfb_camera_preview_active()) lckfb_camera_preview_stop();
+#endif
 }
 #endif
 
@@ -1934,10 +1953,10 @@ static void build_overlays(void)
     lv_obj_set_pos(s_image, 0, 0);
     lv_obj_add_flag(s_image, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_event_cb(s_image, on_image_clicked, LV_EVENT_CLICKED, NULL);
-#if CONFIG_MUSE_WATCHER_CAMERA
+#if CONFIG_MUSE_WATCHER_CAMERA || CONFIG_MUSE_LCKFB_CAMERA
     s_camera_hint = lv_btn_create(scr);
-    lv_obj_set_size(s_camera_hint, 244, 46);
-    lv_obj_align(s_camera_hint, LV_ALIGN_BOTTOM_MID, 0, -20);
+    lv_obj_set_size(s_camera_hint, 244, 42);
+    lv_obj_align(s_camera_hint, LV_ALIGN_BOTTOM_MID, 0, -14);
     muse_theme_set_style_bg_color(s_camera_hint, lv_color_hex(0x201a35), 0);
     lv_obj_set_style_bg_opa(s_camera_hint, LV_OPA_90, 0);
     muse_theme_set_style_border_color(s_camera_hint, lv_color_hex(COLOR_ACCENT), 0);
@@ -1945,7 +1964,12 @@ static void build_overlays(void)
     lv_obj_set_style_radius(s_camera_hint, 18, 0);
     lv_obj_add_flag(s_camera_hint, LV_OBJ_FLAG_HIDDEN);
     lv_obj_t *hint_text = lv_label_create(s_camera_hint);
+#if CONFIG_MUSE_LCKFB_CAMERA
+    lv_obj_set_style_text_font(hint_text, caption_font(), 0);
+    lv_label_set_text(hint_text, muse_lang_menu("Tap screen to exit preview"));
+#else
     lv_label_set_text(hint_text, "TAP TO TAKE PHOTO");
+#endif
     lv_obj_center(hint_text);
     lv_obj_add_event_cb(s_camera_hint, on_camera_hint_clicked, LV_EVENT_CLICKED, NULL);
 #endif
@@ -2980,6 +3004,10 @@ bool muse_ui_image_draw(int x, int y, int w, int h, const uint16_t *pixels)
     else if (!watcher_camera_preview_active()) {
         wake = true;
     }
+#elif CONFIG_MUSE_LCKFB_CAMERA
+    else if (!lckfb_camera_preview_active()) {
+        wake = true;
+    }
 #else
     else {
         wake = true;
@@ -3017,13 +3045,21 @@ void muse_ui_image_hide(void)
     }
     muse_board->display_lock(-1);
     image_hide_locked();
-#if CONFIG_MUSE_WATCHER_CAMERA
+#if CONFIG_MUSE_WATCHER_CAMERA || CONFIG_MUSE_LCKFB_CAMERA
     if (s_camera_hint) lv_obj_add_flag(s_camera_hint, LV_OBJ_FLAG_HIDDEN);
 #endif
     muse_board->display_unlock();
 }
 
-#if CONFIG_MUSE_WATCHER_CAMERA
+void muse_ui_image_hide_after(uint32_t ms)
+{
+    if (!s_ready || !s_image_mutex) return;
+    xSemaphoreTake(s_image_mutex, portMAX_DELAY);
+    s_image_hide_at = ms ? esp_timer_get_time() + (int64_t)ms * 1000 : 0;
+    xSemaphoreGive(s_image_mutex);
+}
+
+#if CONFIG_MUSE_WATCHER_CAMERA || CONFIG_MUSE_LCKFB_CAMERA
 void muse_ui_camera_hint(bool visible)
 {
     if (!s_ready || !s_camera_hint) return;

@@ -42,6 +42,9 @@
 #include "muse_keypad.h"
 #include "muse_link.h"
 #include "muse_settings.h"
+#if CONFIG_MUSE_LCKFB_CAMERA
+#include "boards/lckfb_camera.h"
+#endif
 #if CONFIG_MUSE_AVATAR_SYNC
 #include "muse_avatar.h"
 #endif
@@ -1493,6 +1496,15 @@ static void on_selftest_btn(lv_event_t *e)
     muse_ui_show_face();
 }
 
+#if CONFIG_MUSE_LCKFB_CAMERA
+static void on_cam_preview_btn(lv_event_t *e)
+{
+    (void)e;
+    muse_ui_show_face();
+    lckfb_camera_preview_start();
+}
+#endif
+
 /* Reply text size, under Brightness, on screens whose replies follow it. */
 static void text_size_row(lv_obj_t *list)
 {
@@ -1560,6 +1572,9 @@ static void build_sound_page(lv_obj_t *tile)
 #if CONFIG_MUSE_PHOTO_NOTES
     switch_row(list, "Photo with voice notes", muse_settings_photo_notes(), on_photo_sw);
     note(list, "Holding the talk button also takes a photo, which goes to Muse with your voice note.");
+#endif
+#if CONFIG_MUSE_LCKFB_CAMERA
+    button(list, "Camera preview", COLOR_ACCENT, on_cam_preview_btn, NULL);
 #endif
 
     if (!muse_board->epaper) {

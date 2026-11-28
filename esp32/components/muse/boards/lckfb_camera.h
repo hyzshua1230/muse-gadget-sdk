@@ -15,20 +15,20 @@
 #pragma once
 
 #include <stdbool.h>
+
 #include "esp_err.h"
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
-/* Provided by board_lckfb_szpi_esp32s3.c (PCA9557 IO2 active-low PWDN). */
+/* Board-level PCA9557 IO2 power control implemented in board_lckfb_szpi_esp32s3.c. */
 esp_err_t lckfb_szpi_set_camera_power(bool on);
 
-/* Takes one QVGA photo on the LCKFB SZPI DVP camera, encodes it as a malloc'd
- * base64 JPEG string, and writes it to *jpeg_base64. */
+/* Capture one QVGA JPEG frame, base64-encoded (caller frees *jpeg_base64). */
 bool lckfb_camera_capture(char **jpeg_base64, const char **error);
+
+/* Called by muse_photo_note after capture finishes. */
 void lckfb_camera_done(void);
 
-#ifdef __cplusplus
-}
-#endif
+/* Full-screen live viewfinder on the 320x240 LCD (tap screen to close). */
+bool lckfb_camera_preview_active(void);
+void lckfb_camera_preview_start(void);
+void lckfb_camera_preview_stop(void);
+void lckfb_camera_preview_toggle(void);

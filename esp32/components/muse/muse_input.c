@@ -1038,6 +1038,11 @@ static bool console_command(char *line, bool whole)
         }
         return true;
     }
+    if (!strcmp(line, "campreview")) {
+        lckfb_camera_preview_toggle();
+        printf("@campreview active=%d\n", lckfb_camera_preview_active() ? 1 : 0);
+        return true;
+    }
 #endif
     bool reset = !strcmp(line, "power.reset");
     if (reset || !strcmp(line, "power")) {
