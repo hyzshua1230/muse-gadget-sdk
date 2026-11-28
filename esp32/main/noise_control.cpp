@@ -1709,12 +1709,14 @@ static char *build_register_json(void) {
                 nullptr, nullptr);
 #endif
 
-#if CONFIG_MUSE_WATCHER_CAMERA || CONFIG_MUSE_P4_CSI_CAMERA || CONFIG_MUSE_MOSAICO_CAMERA
+#if CONFIG_MUSE_WATCHER_CAMERA || CONFIG_MUSE_P4_CSI_CAMERA || CONFIG_MUSE_MOSAICO_CAMERA || CONFIG_MUSE_LCKFB_CAMERA
     add_command(commands, "camera.capture",
 #if CONFIG_MUSE_WATCHER_CAMERA
                 "Capture one still JPEG frame from the SenseCAP Watcher camera. "
 #elif CONFIG_MUSE_P4_CSI_CAMERA
                 "Capture one still 1280x960 JPEG frame from the device camera. "
+#elif CONFIG_MUSE_LCKFB_CAMERA
+                "Capture one still 320x240 JPEG frame from the device camera and show it briefly on screen. "
 #else
                 "Capture one still JPEG frame from the device camera. "
 #endif
@@ -1722,6 +1724,15 @@ static char *build_register_json(void) {
                 nullptr, nullptr);
     cJSON_AddNumberToObject(
         cJSON_GetObjectItem(commands, "camera.capture"), "timeout_ms", 30000);
+#endif
+#if CONFIG_MUSE_LCKFB_CAMERA
+    add_command(commands, "camera.preview_open",
+                "Open the live 320x240 camera viewfinder preview on the device screen. "
+                "Use when the user asks to open or turn on the camera preview.",
+                nullptr, nullptr);
+    add_command(commands, "camera.preview_close",
+                "Close the live camera viewfinder preview on the device screen and power down the camera.",
+                nullptr, nullptr);
 #endif
 
 #if CONFIG_HOMEHUB_BLE_COMMANDS
