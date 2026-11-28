@@ -292,19 +292,34 @@ static void check_camera_voice_cmd(const char *heard)
     if (!heard || !heard[0] || s_cam_cmd_fired) {
         return;
     }
-    if (strstr(heard, "关闭摄像头") || strstr(heard, "关掉摄像头") ||
-        strstr(heard, "关摄像头") || strstr(heard, "关闭相机") ||
-        strstr(heard, "退出预览") || strstr(heard, "关闭预览") ||
-        strstr(heard, "close camera") || strstr(heard, "stop camera")) {
-        s_cam_cmd_fired = true;
-        ESP_LOGI(TAG, "voice cmd: close camera preview (%s)", heard);
+    /* Strip ASCII spaces so spaced ASR tokens still match cleanly. */
+    char clean[256];
+    size_t j = 0;
+    for (size_t i = 0; heard[i] && j < sizeof(clean) - 1; i++) {
+        if (heard[i] != ' ' && heard[i] != '\t') {
+            clean[j++] = heard[i];
+        }
+    }
+    clean[j] = '\0';
+
+    bool want_close = strstr(clean, "关闭") || strstr(clean, "關閉") ||
+                      strstr(clean, "关掉") || strstr(clean, "關掉") ||
+                      strstr(clean, "退出") || strstr(clean, "close") ||
+                      strstr(clean, "stop");
+    bool has_cam = strstr(clean, "摄像头") || strstr(clean, "攝像頭") ||
+                   strstr(clean, "摄像") || strstr(clean, "攝像") ||
+                   strstr(clean, "相机") || strstr(clean, "相機") ||
+                   strstr(clean, "预览") || strstr(clean, "預覽") ||
+                   strstr(clean, "camera") || strstr(clean, "Camera");
+    if (!has_cam) {
+        return;
+    }
+    s_cam_cmd_fired = true;
+    if (want_close) {
+        ESP_LOGI(TAG, "voice cmd: close camera preview (%s)", clean);
         lckfb_camera_preview_stop();
-    } else if (strstr(heard, "摄像头") || strstr(heard, "打开相机") ||
-               strstr(heard, "开相机") || strstr(heard, "打开预览") ||
-               strstr(heard, "实时预览") || strstr(heard, "open camera") ||
-               strstr(heard, "camera preview")) {
-        s_cam_cmd_fired = true;
-        ESP_LOGI(TAG, "voice cmd: open camera preview (%s)", heard);
+    } else {
+        ESP_LOGI(TAG, "voice cmd: open camera preview (%s)", clean);
         lckfb_camera_preview_request_after_call();
         muse_voice_call_end();
     }
@@ -911,12 +926,6 @@ static void on_line(void *ctx, const char *line, size_t len)
         play(ev, now);
         return;
     }
-#if CONFIG_MUSE_LCKFB_CAMERA
-    /* Log any transcription event so we can inspect exact server payloads/text. */
-    if (len > 0 && len < 1024 && memmem(line, len, "transcription", 13)) {
-        ESP_LOGI(TAG, "vc_asr: %.*s", (int)(len > 180 ? 180 : len), line);
-    }
-#endif
     bool before = s_call.state == MUSE_VC_LIVE;
     /* In a push-to-talk call, reply captions only while Muse answers the last hold. */
     bool captions = !s_ptt || muse_vc_reply_gate_captions(s_gate);
@@ -954,6 +963,7 @@ static void on_line(void *ctx, const char *line, size_t len)
                     s_user_heard_len += n;
                     s_user_heard[s_user_heard_len] = '\0';
                 }
+                ESP_LOGI(TAG, "user_delta: %s", s_user_heard);
                 check_camera_voice_cmd(s_user_heard);
             }
         }
