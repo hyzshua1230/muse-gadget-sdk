@@ -36,3 +36,33 @@
 ### 3. 调优结论
 - 保持 `WW_DETECTOR_WINDOW = 5`（`150 ms` 滑窗）以维持对突发拍手/键盘声的抑制能力。
 - 在 `esp32/components/muse_wakeword/ww_detector.c` 为立创板重新标定三档阈值：`LOW = 0.06f`（嘈杂环境）、`DEFAULT = 0.025f`（日常自适应平衡点，约底噪/毛刺均值的 3 倍）、`HIGH = 0.018f`（安静/远场）。
+
+---
+
+## 2026-11-28 | QMI8658 姿态传感与中英文 Noto 字体
+
+### 1. QMI8658 IMU 地址探测与共享 I2C1 共存
+- 立创实战派 ESP32-S3 板载 QMI8658A 挂在 `I2C_NUM_1` 上，实测地址为 `0x6A`（`WHO_AM_I = 0x05`），驱动 `qmi8658_motion.c` 改为自动探测 `0x6A` / `0x6B` 避免硬件批次差异。
+- 实测 `>motion`：`active=true`，`pose="face_up"`，抬手亮屏平均检测延迟约 `51 ms`。
+- **避坑**：当摄像头初始化通过 SCCB 连续写寄存器占用 `I2C_NUM_1`（约 400 ms）时，`muse_motion.c` 原逻辑遇到单次 `ESP_ERR_TIMEOUT` 会永久关闭姿态传感。改为对 `ESP_ERR_TIMEOUT` 与 `ESP_ERR_NOT_FINISHED` 统一给予 `1000 ms` 宽限期，彻底消除共享总线误关闭。
+
+### 2. 中英文双语界面与 Noto Sans SC 抗锯齿字体
+- 在 `muse_lang.c` 中补齐完整简体中文菜单/设置/提示映射，并在 **系统设置 → 声音与显示** 增加运行时切换开关（NVS 键 `ui_lang`，切换后自动重启生效）。
+- 将 CJK 字体从 1-bpp 点阵切换为 `CONFIG_MUSE_CJK_FONT_NOTO=y`（Noto Sans SC 16px 4-bpp 抗锯齿）：既明显改善清晰度，又因字库压缩反而节省约 **262 KB Flash**。
+
+---
+
+## 2026-11-28 | 板载 DVP 摄像头（GC2145）与实时取景预览
+
+### 1. 硬件接线与依赖
+- 复用立创实战派已初始化的 `I2C_NUM_1`（`pin_sccb_sda = -1, pin_sccb_scl = GPIO2, sccb_i2c_port = 1`，搭配 `esp32-camera ^2.1.7` 默认新 I2C 驱动 `sccb-ng`）。
+- 电源控制由 PCA9557 IO2（`EXPANDER_CAMERA_PWDN`，低电平有效）管理；XCLK 使用 `LEDC_TIMER_2 / LEDC_CHANNEL_2`（避开背光使用的 `LEDC_TIMER_0`）。
+- 实测板载传感器为 **GC2145**（`PID=0x2145`，SCCB 地址 `0x3C`）。
+
+### 2. 两个关键运行时避坑点
+1. **必须启用 ESP32-S3 PSRAM DMA（`esp_camera_set_psram_mode(true)`）**：
+   - 运行态 Wi-Fi + 音频 + 唤醒词活跃时，内部连续 DMA 块仅剩约 `5~11 KB`，而 `esp32-camera` 默认尝试申请 `32 KB` 内部 DMA 缓冲会直接失败。
+   - 调用 `esp_camera_set_psram_mode(true)` 让 LCD_CAM GDMA 直接写入 PSRAM 帧缓冲（168 KB），仅占用极小内部 DMA 描述符。
+2. **XCLK 需降至 `8 MHz` 且拍完即 `esp_camera_deinit()` + 断电**：
+   - `20 MHz` XCLK 下 GC2145 的 QVGA RGB565 像素速率叠加 Wi-Fi/LCD 访问会触发 `cam_hal: FB-SIZE: incomplete frame (PSRAM), dropped`。
+   - 降至 `8 MHz` 后完全零丢帧：单张抓拍 `320×240 -> ~1.8~2.5 KB JPEG` 耗时约 `1.2 s`，全屏实时取景（直接复用 `muse_ui_image_draw` 的大端 RGB565 通路）稳定约 `5~6 FPS`；退出或拍完后立即 `deinit` + 断电，内存 100% 回落（`dma=11K/5K, psram=1580K`）。
