@@ -682,6 +682,10 @@ bool muse_vc_parse_event(const char *line, size_t len, muse_vc_event_t *ev)
         if (get_string(line, len, "transcript", &ev->text)) {
             ev->kind = MUSE_VC_EV_REPLY_DONE;
         }
+    } else if (span_is(type, "conversation.item.input_audio_transcription.delta")) {
+        if (get_string(line, len, "delta", &ev->text)) {
+            ev->kind = MUSE_VC_EV_USER_DELTA;
+        }
     } else if (span_is(type, "conversation.item.input_audio_transcription.completed")) {
         if (get_string(line, len, "transcript", &ev->text)) {
             ev->kind = MUSE_VC_EV_USER_TEXT;

@@ -40,6 +40,7 @@ static bool s_inited;
 static atomic_bool s_busy;
 static atomic_bool s_preview_active;
 static atomic_bool s_preview_stop_req;
+static atomic_bool s_preview_after_call;
 
 static void deinit_camera(void)
 {
@@ -197,6 +198,23 @@ void lckfb_camera_preview_toggle(void)
     if (atomic_load(&s_preview_active)) {
         lckfb_camera_preview_stop();
     } else {
+        lckfb_camera_preview_start();
+    }
+}
+
+void lckfb_camera_preview_request_after_call(void)
+{
+    atomic_store(&s_preview_after_call, true);
+}
+
+bool lckfb_camera_preview_pending(void)
+{
+    return atomic_load(&s_preview_after_call);
+}
+
+void lckfb_camera_preview_check_pending(void)
+{
+    if (atomic_exchange(&s_preview_after_call, false)) {
         lckfb_camera_preview_start();
     }
 }

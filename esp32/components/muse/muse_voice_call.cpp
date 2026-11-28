@@ -275,6 +275,42 @@ static void emit_caption(muse_voice_call_ev_t type, muse_vc_span_t raw)
     }
 }
 
+#if CONFIG_MUSE_LCKFB_CAMERA
+static char s_user_heard[256];
+static size_t s_user_heard_len;
+static bool s_cam_cmd_fired;
+
+static void reset_user_heard(void)
+{
+    s_user_heard[0] = '\0';
+    s_user_heard_len = 0;
+    s_cam_cmd_fired = false;
+}
+
+static void check_camera_voice_cmd(const char *heard)
+{
+    if (!heard || !heard[0] || s_cam_cmd_fired) {
+        return;
+    }
+    if (strstr(heard, "关闭摄像头") || strstr(heard, "关掉摄像头") ||
+        strstr(heard, "关摄像头") || strstr(heard, "退出预览") ||
+        strstr(heard, "关闭预览") || strstr(heard, "close camera") ||
+        strstr(heard, "stop camera")) {
+        s_cam_cmd_fired = true;
+        ESP_LOGI(TAG, "voice cmd: close camera preview (%s)", heard);
+        lckfb_camera_preview_stop();
+    } else if (strstr(heard, "打开摄像头") || strstr(heard, "开摄像头") ||
+               strstr(heard, "开启摄像头") || strstr(heard, "摄像头预览") ||
+               strstr(heard, "打开预览") || strstr(heard, "实时预览") ||
+               strstr(heard, "open camera") || strstr(heard, "camera preview")) {
+        s_cam_cmd_fired = true;
+        ESP_LOGI(TAG, "voice cmd: open camera preview (%s)", heard);
+        lckfb_camera_preview_request_after_call();
+        muse_voice_call_end();
+    }
+}
+#endif
+
 /* Appends a transcript piece to the reply's tail. */
 static void reply_append(muse_vc_span_t raw)
 {
@@ -880,6 +916,9 @@ static void on_line(void *ctx, const char *line, size_t len)
     bool captions = !s_ptt || muse_vc_reply_gate_captions(s_gate);
     switch (ev.kind) {
     case MUSE_VC_EV_SPEECH_STARTED:
+#if CONFIG_MUSE_LCKFB_CAMERA
+        reset_user_heard();
+#endif
         s_stat_rx_last_us = 0;
         break;
     case MUSE_VC_EV_RESPONSE_CREATED:
@@ -896,24 +935,31 @@ static void on_line(void *ctx, const char *line, size_t len)
             emit_caption(MUSE_VOICE_CALL_EV_REPLY, ev.text);
         }
         break;
+    case MUSE_VC_EV_USER_DELTA:
+#if CONFIG_MUSE_LCKFB_CAMERA
+        {
+            char piece[128];
+            if (muse_vc_json_unescape(ev.text, piece, sizeof(piece))) {
+                size_t n = strlen(piece);
+                size_t avail = sizeof(s_user_heard) - 1 - s_user_heard_len;
+                if (n > avail) n = avail;
+                if (n) {
+                    memcpy(s_user_heard + s_user_heard_len, piece, n);
+                    s_user_heard_len += n;
+                    s_user_heard[s_user_heard_len] = '\0';
+                }
+                check_camera_voice_cmd(s_user_heard);
+            }
+        }
+#endif
+        break;
     case MUSE_VC_EV_USER_TEXT:
 #if CONFIG_MUSE_LCKFB_CAMERA
         {
             char heard[256];
             if (muse_vc_json_unescape(ev.text, heard, sizeof(heard))) {
-                if (strstr(heard, "关闭摄像头") || strstr(heard, "关掉摄像头") ||
-                    strstr(heard, "关摄像头") || strstr(heard, "退出预览") ||
-                    strstr(heard, "关闭预览") || strstr(heard, "close camera") ||
-                    strstr(heard, "stop camera")) {
-                    ESP_LOGI(TAG, "voice cmd: close camera preview (%s)", heard);
-                    lckfb_camera_preview_stop();
-                } else if (strstr(heard, "打开摄像头") || strstr(heard, "开摄像头") ||
-                           strstr(heard, "开启摄像头") || strstr(heard, "摄像头预览") ||
-                           strstr(heard, "打开预览") || strstr(heard, "实时预览") ||
-                           strstr(heard, "open camera") || strstr(heard, "camera preview")) {
-                    ESP_LOGI(TAG, "voice cmd: open camera preview (%s)", heard);
-                    lckfb_camera_preview_start();
-                }
+                ESP_LOGI(TAG, "user_text: %s", heard);
+                check_camera_voice_cmd(heard);
             }
         }
 #endif

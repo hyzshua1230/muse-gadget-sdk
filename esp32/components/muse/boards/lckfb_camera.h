@@ -36,6 +36,10 @@ bool lckfb_camera_preview_active(void);
 void lckfb_camera_preview_start(void);
 void lckfb_camera_preview_stop(void);
 void lckfb_camera_preview_toggle(void);
+/* Defer preview start until the active voice call releases TLS/audio RAM. */
+void lckfb_camera_preview_request_after_call(void);
+bool lckfb_camera_preview_pending(void);
+void lckfb_camera_preview_check_pending(void);
 
 #ifdef __cplusplus
 }

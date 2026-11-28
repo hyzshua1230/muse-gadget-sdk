@@ -115,6 +115,7 @@ typedef enum {
     MUSE_VC_EV_HOLD,              /* hatch.voice.switch_input_hold: held */
     MUSE_VC_EV_REPLY_TEXT,        /* text: a piece of the spoken reply's transcript */
     MUSE_VC_EV_REPLY_DONE,        /* text: the whole transcript of that reply */
+    MUSE_VC_EV_USER_DELTA,        /* text: incremental piece of what the caller said */
     MUSE_VC_EV_USER_TEXT,         /* text: what the caller said (delta or final) */
     MUSE_VC_EV_STOP,              /* conversation.item.added session_control "stop" */
     MUSE_VC_EV_ERROR,             /* text: message; code, etype. Fatal before the call is live,

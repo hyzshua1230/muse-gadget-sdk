@@ -38,6 +38,9 @@
 #if CONFIG_MUSE_PHOTO_NOTES
 #include "muse_photo_note.h"
 #endif
+#if CONFIG_MUSE_LCKFB_CAMERA
+#include "boards/lckfb_camera.h"
+#endif
 #include "muse_settings.h"
 #include "muse_motion.h"
 #include "muse_state.h"
@@ -1800,6 +1803,13 @@ static void run_call(bool ptt, size_t waking_chunks, bool play_wake_ack)
     if (!atomic_load(&s_shutdown)) go_idle(ended && text[0] ? text : "CALL ENDED");
     atomic_store(&s_call_view, MUSE_VOICE_VIEW_NONE);
     atomic_store(&s_ptt_call, false);
+#if CONFIG_MUSE_LCKFB_CAMERA
+    if (lckfb_camera_preview_pending()) {
+        /* Give the voice network task a brief moment to release TLS internal RAM. */
+        vTaskDelay(pdMS_TO_TICKS(250));
+        lckfb_camera_preview_check_pending();
+    }
+#endif
 }
 #endif
 
