@@ -18,6 +18,10 @@
 
 #include "esp_err.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* Board-level PCA9557 IO2 power control implemented in board_lckfb_szpi_esp32s3.c. */
 esp_err_t lckfb_szpi_set_camera_power(bool on);
 
@@ -32,3 +36,7 @@ bool lckfb_camera_preview_active(void);
 void lckfb_camera_preview_start(void);
 void lckfb_camera_preview_stop(void);
 void lckfb_camera_preview_toggle(void);
+
+#ifdef __cplusplus
+}
+#endif

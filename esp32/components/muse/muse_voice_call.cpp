@@ -72,6 +72,9 @@
 #include "muse_chat_priv.h"
 #include "muse_voice_call.h"
 #include "muse_voice_call_core.h"
+#if CONFIG_MUSE_LCKFB_CAMERA
+#include "boards/lckfb_camera.h"
+#endif
 #include "muse_voice_call_priv.h"
 
 static const char *TAG = "muse_call";
@@ -894,6 +897,26 @@ static void on_line(void *ctx, const char *line, size_t len)
         }
         break;
     case MUSE_VC_EV_USER_TEXT:
+#if CONFIG_MUSE_LCKFB_CAMERA
+        {
+            char heard[256];
+            if (muse_vc_json_unescape(ev.text, heard, sizeof(heard))) {
+                if (strstr(heard, "关闭摄像头") || strstr(heard, "关掉摄像头") ||
+                    strstr(heard, "关摄像头") || strstr(heard, "退出预览") ||
+                    strstr(heard, "关闭预览") || strstr(heard, "close camera") ||
+                    strstr(heard, "stop camera")) {
+                    ESP_LOGI(TAG, "voice cmd: close camera preview (%s)", heard);
+                    lckfb_camera_preview_stop();
+                } else if (strstr(heard, "打开摄像头") || strstr(heard, "开摄像头") ||
+                           strstr(heard, "开启摄像头") || strstr(heard, "摄像头预览") ||
+                           strstr(heard, "打开预览") || strstr(heard, "实时预览") ||
+                           strstr(heard, "open camera") || strstr(heard, "camera preview")) {
+                    ESP_LOGI(TAG, "voice cmd: open camera preview (%s)", heard);
+                    lckfb_camera_preview_start();
+                }
+            }
+        }
+#endif
         if (before) {
             emit_caption(MUSE_VOICE_CALL_EV_HEARD, ev.text);
         }
