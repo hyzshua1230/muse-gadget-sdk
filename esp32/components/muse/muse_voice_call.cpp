@@ -293,16 +293,16 @@ static void check_camera_voice_cmd(const char *heard)
         return;
     }
     if (strstr(heard, "关闭摄像头") || strstr(heard, "关掉摄像头") ||
-        strstr(heard, "关摄像头") || strstr(heard, "退出预览") ||
-        strstr(heard, "关闭预览") || strstr(heard, "close camera") ||
-        strstr(heard, "stop camera")) {
+        strstr(heard, "关摄像头") || strstr(heard, "关闭相机") ||
+        strstr(heard, "退出预览") || strstr(heard, "关闭预览") ||
+        strstr(heard, "close camera") || strstr(heard, "stop camera")) {
         s_cam_cmd_fired = true;
         ESP_LOGI(TAG, "voice cmd: close camera preview (%s)", heard);
         lckfb_camera_preview_stop();
-    } else if (strstr(heard, "打开摄像头") || strstr(heard, "开摄像头") ||
-               strstr(heard, "开启摄像头") || strstr(heard, "摄像头预览") ||
-               strstr(heard, "打开预览") || strstr(heard, "实时预览") ||
-               strstr(heard, "open camera") || strstr(heard, "camera preview")) {
+    } else if (strstr(heard, "摄像头") || strstr(heard, "打开相机") ||
+               strstr(heard, "开相机") || strstr(heard, "打开预览") ||
+               strstr(heard, "实时预览") || strstr(heard, "open camera") ||
+               strstr(heard, "camera preview")) {
         s_cam_cmd_fired = true;
         ESP_LOGI(TAG, "voice cmd: open camera preview (%s)", heard);
         lckfb_camera_preview_request_after_call();
@@ -911,6 +911,12 @@ static void on_line(void *ctx, const char *line, size_t len)
         play(ev, now);
         return;
     }
+#if CONFIG_MUSE_LCKFB_CAMERA
+    /* Log any transcription event so we can inspect exact server payloads/text. */
+    if (len > 0 && len < 1024 && memmem(line, len, "transcription", 13)) {
+        ESP_LOGI(TAG, "vc_asr: %.*s", (int)(len > 180 ? 180 : len), line);
+    }
+#endif
     bool before = s_call.state == MUSE_VC_LIVE;
     /* In a push-to-talk call, reply captions only while Muse answers the last hold. */
     bool captions = !s_ptt || muse_vc_reply_gate_captions(s_gate);
