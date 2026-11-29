@@ -2197,6 +2197,18 @@ static void update_chrome(float now)
     }
     muse_hatch_status_t h;
     muse_hatch_status(&h);
+    static muse_hatch_state_t s_prev_hatch = MUSE_HATCH_NOT_SET;
+    if (h.state == MUSE_HATCH_REACHABLE && s_prev_hatch != MUSE_HATCH_REACHABLE) {
+        if (muse_state_mode(NULL) == MUSE_MODE_IDLE) {
+            char cap[64];
+            if (muse_state_caption(cap, sizeof(cap), NULL) &&
+                (strstr(cap, "LOST CONNECTION") || strstr(cap, "CAN'T REACH") ||
+                 strstr(cap, "NO WI-FI") || strstr(cap, "OFFLINE"))) {
+                muse_state_set_caption("%s", "");
+            }
+        }
+    }
+    s_prev_hatch = h.state;
     s_idle_name = idle_name(w.state, h.state);
     muse_ble_status_t b;
     muse_ble_status(&b);
