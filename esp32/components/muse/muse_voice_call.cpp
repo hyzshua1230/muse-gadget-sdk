@@ -74,6 +74,9 @@
 #include "muse_voice_call_core.h"
 #if CONFIG_MUSE_LCKFB_CAMERA
 #include "boards/lckfb_camera.h"
+extern "C" {
+#include "muse_settings.h"
+}
 #endif
 #include "muse_voice_call_priv.h"
 
@@ -301,6 +304,22 @@ static void check_camera_voice_cmd(const char *heard)
         }
     }
     clean[j] = '\0';
+
+    if (strstr(clean, "小黑猫") || strstr(clean, "小黑貓") ||
+        strstr(clean, "赛博猫") || strstr(clean, "賽博貓")) {
+        s_cam_cmd_fired = true;
+        ESP_LOGI(TAG, "voice cmd: switch avatar to Cyber Cat (%s)", clean);
+        muse_settings_set_avatar_skin(1);
+        return;
+    }
+    if (strstr(clean, "经典形象") || strstr(clean, "經典形象") ||
+        strstr(clean, "原版形象") || strstr(clean, "默认形象") ||
+        strstr(clean, "默認形象")) {
+        s_cam_cmd_fired = true;
+        ESP_LOGI(TAG, "voice cmd: switch avatar to Classic Muse (%s)", clean);
+        muse_settings_set_avatar_skin(0);
+        return;
+    }
 
     bool want_close = strstr(clean, "关闭") || strstr(clean, "關閉") ||
                       strstr(clean, "关掉") || strstr(clean, "關掉") ||

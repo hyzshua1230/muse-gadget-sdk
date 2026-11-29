@@ -1496,6 +1496,13 @@ static void on_selftest_btn(lv_event_t *e)
     muse_ui_show_face();
 }
 
+#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3
+static void on_avatar_skin_sw(lv_event_t *e)
+{
+    muse_settings_set_avatar_skin(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED) ? 1 : 0);
+}
+#endif
+
 #if CONFIG_MUSE_LCKFB_CAMERA
 static void on_cam_preview_btn(lv_event_t *e)
 {
@@ -1575,6 +1582,10 @@ static void build_sound_page(lv_obj_t *tile)
 #endif
 #if CONFIG_MUSE_LCKFB_CAMERA
     button(list, "Camera preview", COLOR_ACCENT, on_cam_preview_btn, NULL);
+#endif
+#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3
+    switch_row(list, "Cyber Cat avatar", muse_settings_avatar_skin() == 1, on_avatar_skin_sw);
+    note(list, "Switch instantly between Classic Muse and Cyber Black Cat.");
 #endif
 
     if (!muse_board->epaper) {

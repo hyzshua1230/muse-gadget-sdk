@@ -95,6 +95,9 @@ int muse_settings_text_size(void);
 /* UI language: 0 = English, 1 = Chinese (when CONFIG_MUSE_CJK_FONT). */
 int muse_settings_ui_lang(void);
 void muse_settings_set_ui_lang(int lang);
+/* Avatar skin on LCKFB: 0 = Classic Muse, 1 = Cyber Black Cat (instant switch). */
+int muse_settings_avatar_skin(void);
+void muse_settings_set_avatar_skin(int skin);
 /* The UI's size for a person who hasn't chosen one: what the screen showed
  * before the setting existed. Not saved. */
 void muse_settings_set_text_size_default(int size);

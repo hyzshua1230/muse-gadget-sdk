@@ -84,6 +84,8 @@ static atomic_uint s_avatar_source;
 #endif
 static atomic_int s_ui_lang;
 static atomic_bool s_ui_lang_loaded;
+static atomic_int s_avatar_skin;
+static atomic_bool s_avatar_skin_loaded;
 
 #define LOCKED(body) do { xSemaphoreTake(s_lock, portMAX_DELAY); body; xSemaphoreGive(s_lock); } while (0)
 
@@ -568,4 +570,26 @@ void muse_settings_set_ui_lang(int lang)
     atomic_store(&s_ui_lang, lang);
     atomic_store(&s_ui_lang_loaded, true);
     save_u8("ui_lang", (uint8_t)lang);
+}
+
+int muse_settings_avatar_skin(void)
+{
+    if (!atomic_load(&s_avatar_skin_loaded)) {
+        uint8_t b = 1; /* default: Cyber Black Cat on LCKFB */
+        if (s_nvs && nvs_get_u8(s_nvs, "av_skin", &b) == ESP_OK && b <= 1) {
+            atomic_store(&s_avatar_skin, (int)b);
+        } else {
+            atomic_store(&s_avatar_skin, 1);
+        }
+        atomic_store(&s_avatar_skin_loaded, true);
+    }
+    return atomic_load(&s_avatar_skin);
+}
+
+void muse_settings_set_avatar_skin(int skin)
+{
+    skin = skin ? 1 : 0;
+    atomic_store(&s_avatar_skin, skin);
+    atomic_store(&s_avatar_skin_loaded, true);
+    save_u8("av_skin", (uint8_t)skin);
 }

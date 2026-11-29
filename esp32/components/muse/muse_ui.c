@@ -2202,8 +2202,12 @@ static void update_chrome(float now)
         if (muse_state_mode(NULL) == MUSE_MODE_IDLE) {
             char cap[64];
             if (muse_state_caption(cap, sizeof(cap), NULL) &&
-                (strstr(cap, "LOST CONNECTION") || strstr(cap, "CAN'T REACH") ||
-                 strstr(cap, "NO WI-FI") || strstr(cap, "OFFLINE"))) {
+                (strcmp(cap, muse_lang_message("LOST CONNECTION TO MUSE")) == 0 ||
+                 strcmp(cap, muse_lang_message("CAN'T REACH MUSE")) == 0 ||
+                 strcmp(cap, muse_lang_message("NO WI-FI")) == 0 ||
+                 strstr(cap, "LOST CONNECTION") || strstr(cap, "CAN'T REACH") ||
+                 strstr(cap, "NO WI-FI") || strstr(cap, "OFFLINE") ||
+                 strstr(cap, "断开连接") || strstr(cap, "无法连接"))) {
                 muse_state_set_caption("%s", "");
             }
         }

@@ -704,6 +704,8 @@ static const muse_lang_entry_t MENU_ZH[] = {
     { "Holding the talk button also takes a photo, which goes to Muse with your voice note.", "长按发语音留言时自动拍一张照片一并发给 Muse。" },
     { "Camera preview", "摄像头实时预览" },
     { "Tap screen to exit preview", "点击屏幕退出预览" },
+    { "Cyber Cat avatar", "赛博小黑猫皮肤" },
+    { "Switch instantly between Classic Muse and Cyber Black Cat.", "免重启实时切换「经典 Muse」与「赛博小黑猫」像素形象。" },
     { "Brightness", "屏幕亮度" },
     { "Text size", "字幕字号" },
     { "Lift to wake", "抬手亮屏" },

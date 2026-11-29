@@ -179,7 +179,10 @@ bool muse_state_caption(char *out, size_t out_len, uint32_t *version)
             s_caption_version++;   /* the UI redraws: the hint is gone */
         }
     }
-    if (*version != s_caption_version) {
+    if (!version) {
+        strlcpy(out, s_caption, out_len);
+        changed = s_caption[0] != '\0';
+    } else if (*version != s_caption_version) {
         strlcpy(out, s_caption, out_len);
         *version = s_caption_version;
         changed = true;

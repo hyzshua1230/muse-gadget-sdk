@@ -1044,6 +1044,17 @@ static bool console_command(char *line, bool whole)
         return true;
     }
 #endif
+#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3
+    if (!strcmp(line, "skin=0") || !strcmp(line, "skin=1")) {
+        muse_settings_set_avatar_skin(line[5] - '0');
+        printf("@skin value=%d\n", muse_settings_avatar_skin());
+        return true;
+    }
+    if (!strcmp(line, "skin")) {
+        printf("@skin value=%d\n", muse_settings_avatar_skin());
+        return true;
+    }
+#endif
     bool reset = !strcmp(line, "power.reset");
     if (reset || !strcmp(line, "power")) {
         if (reset) {

@@ -87,7 +87,14 @@ typedef struct {
 // at the result-queue boundary, before every control chunk, tunnel batch and
 // ping. Download admission also leaves this margin after its allocations.
 // It is not a contiguous-allocation requirement or a reservation.
+#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3
+// LCKFB keeps mbedTLS/chat buffers in 8 MB Octal PSRAM and runs no raw IP
+// tunnel; steady-state internal DMA is ~12-14 KB, so 6 KB lets link.register
+// and camera/display command results go out promptly while keeping Wi-Fi/AES margin.
+#define NOISE_TX_DMA_RESERVE_BYTES (6 * 1024)
+#else
 #define NOISE_TX_DMA_RESERVE_BYTES (16 * 1024)
+#endif
 
 // Total-free burst margin for tunnel batches, result dequeue, every control
 // chunk and tunnel pings. Optionally return the same sample for diagnostics.

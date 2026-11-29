@@ -40,6 +40,36 @@ $env:Path = ($toolPaths -join ';') + ';' + $env:Path
 
 Set-Location $esp32Dir
 
+function Ensure-CamHalAlignedPatch {
+  $camHal = Join-Path $esp32Dir 'managed_components\espressif__esp32-camera\driver\cam_hal.c'
+  if (!(Test-Path $camHal)) { return }
+  $raw = Get-Content -Raw -Encoding UTF8 $camHal
+  if ($raw -match 'aligned_size = \(\(alloc_size \+ 63\)') { return }
+  $pattern = '(?s)#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL\(4, 3, 0\).*?CAM_CHECK\(cam_obj->frames\[x\]\.dma != NULL, "frame dma malloc failed", ESP_FAIL\);\s*\}'
+  $replacement = @'
+        /* Align PSRAM DMA frame buffers to 64-byte cache lines with 64-byte
+         * tail padding so GDMA/cache sync never corrupts adjacent TLSF headers. */
+        size_t aligned_size = ((alloc_size + 63) & ~(size_t)63) + 64;
+        cam_obj->frames[x].fb.buf = (uint8_t *)heap_caps_aligned_alloc(64, aligned_size, _caps);
+        CAM_CHECK(cam_obj->frames[x].fb.buf != NULL, "frame buffer malloc failed", ESP_FAIL);
+        if (cam_obj->psram_mode) {
+            cam_obj->frames[x].fb_offset = 0;
+            ESP_LOGI(TAG, "Frame[%d]: Offset: %u, Addr: 0x%08X", x, cam_obj->frames[x].fb_offset, (unsigned) cam_obj->frames[x].fb.buf);
+            cam_obj->frames[x].dma = allocate_dma_descriptors(cam_obj->dma_node_cnt, cam_obj->dma_node_buffer_size, cam_obj->frames[x].fb.buf);
+            CAM_CHECK(cam_obj->frames[x].dma != NULL, "frame dma malloc failed", ESP_FAIL);
+        }
+'@
+  $patched = [regex]::Replace($raw, $pattern, $replacement, 1)
+  if ($patched -ne $raw) {
+    [System.IO.File]::WriteAllText($camHal, $patched, (New-Object System.Text.UTF8Encoding($false)))
+    Write-Host "Applied 64-byte PSRAM DMA cache-line patch to managed_components/espressif__esp32-camera/driver/cam_hal.c"
+    return $true
+  }
+  return $false
+}
+
+[void](Ensure-CamHalAlignedPatch)
+
 if ($Fast) {
   if (!(Test-Path (Join-Path $buildDir 'build.ninja'))) {
     throw "build.ninja not found in $buildDir. Run without -Fast once to configure."
@@ -64,6 +94,10 @@ if ($Fast) {
     $defaultsArg `
     build
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  if (Ensure-CamHalAlignedPatch) {
+    & $ninjaExe -C $buildDir
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  }
 }
 
 if ($Flash) {

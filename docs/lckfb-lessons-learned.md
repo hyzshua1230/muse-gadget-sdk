@@ -59,10 +59,19 @@
 - 电源控制由 PCA9557 IO2（`EXPANDER_CAMERA_PWDN`，低电平有效）管理；XCLK 使用 `LEDC_TIMER_2 / LEDC_CHANNEL_2`（避开背光使用的 `LEDC_TIMER_0`）。
 - 实测板载传感器为 **GC2145**（`PID=0x2145`，SCCB 地址 `0x3C`）。
 
-### 2. 两个关键运行时避坑点
+### 2. 四个关键运行时避坑点
 1. **必须启用 ESP32-S3 PSRAM DMA（`esp_camera_set_psram_mode(true)`）**：
    - 运行态 Wi-Fi + 音频 + 唤醒词活跃时，内部连续 DMA 块仅剩约 `5~11 KB`，而 `esp32-camera` 默认尝试申请 `32 KB` 内部 DMA 缓冲会直接失败。
    - 调用 `esp_camera_set_psram_mode(true)` 让 LCD_CAM GDMA 直接写入 PSRAM 帧缓冲（168 KB），仅占用极小内部 DMA 描述符。
 2. **XCLK 需降至 `8 MHz` 且拍完即 `esp_camera_deinit()` + 断电**：
    - `20 MHz` XCLK 下 GC2145 的 QVGA RGB565 像素速率叠加 Wi-Fi/LCD 访问会触发 `cam_hal: FB-SIZE: incomplete frame (PSRAM), dropped`。
-   - 降至 `8 MHz` 后完全零丢帧：单张抓拍 `320×240 -> ~1.8~2.5 KB JPEG` 耗时约 `1.2 s`，全屏实时取景（直接复用 `muse_ui_image_draw` 的大端 RGB565 通路）稳定约 `5~6 FPS`；退出或拍完后立即 `deinit` + 断电，内存 100% 回落（`dma=11K/5K, psram=1580K`）。
+   - 降至 `8 MHz` 后完全零丢帧：单张抓拍 `320×240 -> ~1.8~8.2 KB JPEG` 耗时约 `1.2 s`，全屏实时取景（直接复用 `muse_ui_image_draw` 的大端 RGB565 通路）稳定约 `5~6 FPS`；若在实时取景中直接按住说话，走零重启直交帧（Fast Handoff）仅需 **`152~162 ms`**；退出或拍完后立即 `deinit` + 断电，内存 100% 回落。
+3. **`esp32-camera` PSRAM DMA 缓存行未对齐踩踏堆头（`StoreProhibited`）**：
+   - `cam_hal.c` 原逻辑使用 `heap_caps_aligned_alloc(16, ...)` 后再加 `16` 字节偏移，破坏了 ESP32-S3 的 32/64 字节 DCache 缓存行对齐，导致 GDMA / cache sync 踩坏相邻的 LVGL PSRAM TLSF 堆头。
+   - 在 `scripts/build-lckfb.ps1` 中自动幂等修补为 **64 字节对齐 + 64 字节尾部保护垫（`fb_offset = 0`，实测 `Frame[0]: Offset: 0, Addr: 0x3C6A16C0`）**，连续压测零崩溃。
+4. **`link.register` 内部 DMA 预留门限适配**：
+   - `noise_tunnel_internal.h` 默认要求 `NOISE_TX_DMA_RESERVE_BYTES = 16 KB` 空闲内部 DMA 才发送 `link.register`，而立创板开机建连期空闲内部 DMA 约 `12~14.6 KB`（大量协议缓冲已放入 8 MB PSRAM）。将该门限下调为 `6 KB` 后，开机 `6.6 s` 即完成 `link.register acked` 与 `tunnel stream open (stream 2)`（稳态 `dma=10K/4K`），设备端 `commands_v2`（`camera.capture`、`camera.preview_open/close`、`display.draw_url`）正常向云端注册。
+
+### 3. 双形象（赛博小黑猫 / 经典 Muse）零重启热切换与内部 RAM 优化
+- 通过受版本控制的 `muse_pixel_mux.c` + `muse_pixel_cybercat.c` 替代原先被 `.gitignore` 忽略的 `avatar/muse_pixel.c`，支持在 **设置 → 声音与显示**、语音口令（“切换成小黑猫 / 切换成经典形象”）及串口 `>skin=0/1` 实时热切换并持久化至 NVS（`av_skin`）。
+- 将 `muse_pixel_cybercat.c` 中的静态渲染缓冲标记为 `EXT_RAM_BSS_ATTR` 移入 PSRAM，额外释放约 **8.6 KB** 内部 SRAM。
