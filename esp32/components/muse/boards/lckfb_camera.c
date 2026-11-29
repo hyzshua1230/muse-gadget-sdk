@@ -25,6 +25,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "img_converters.h"
 #include "mbedtls/base64.h"
@@ -41,6 +42,14 @@ static atomic_bool s_busy;
 static atomic_bool s_preview_active;
 static atomic_bool s_preview_stop_req;
 static atomic_bool s_preview_after_call;
+
+/* Zero-reinit handoff from live preview directly to lckfb_camera_capture(). */
+static SemaphoreHandle_t s_handoff_sem;
+static atomic_bool s_handoff_req;
+static uint8_t *s_handoff_jpg;
+static size_t s_handoff_len;
+static uint16_t s_handoff_w;
+static uint16_t s_handoff_h;
 
 static void deinit_camera(void)
 {
@@ -133,8 +142,12 @@ static char *to_base64(const uint8_t *jpg, size_t len)
 static void preview_task(void *arg)
 {
     (void)arg;
+    bool handed_off = false;
     if (ensure_init() != ESP_OK) {
         ESP_LOGW(TAG, "preview init failed");
+        if (atomic_exchange(&s_handoff_req, false) && s_handoff_sem) {
+            xSemaphoreGive(s_handoff_sem);
+        }
         goto out;
     }
 
@@ -149,20 +162,47 @@ static void preview_task(void *arg)
                 muse_ui_image_draw(0, 0, (int)fb->width, (int)fb->height, (const uint16_t *)fb->buf);
                 frames++;
             }
+            if (atomic_exchange(&s_handoff_req, false)) {
+                /* Direct fast handoff: encode this warm frame without deinit+reinit. */
+                uint8_t *jpg = NULL;
+                size_t jpg_len = 0;
+                if (frame2jpg(fb, 80, &jpg, &jpg_len) && jpg && jpg_len) {
+                    s_handoff_jpg = jpg;
+                    s_handoff_len = jpg_len;
+                    s_handoff_w = (uint16_t)fb->width;
+                    s_handoff_h = (uint16_t)fb->height;
+                } else {
+                    free(jpg);
+                }
+                esp_camera_fb_return(fb);
+                handed_off = true;
+                break;
+            }
             esp_camera_fb_return(fb);
         }
         vTaskDelay(pdMS_TO_TICKS(PREVIEW_FRAME_DELAY_MS));
     }
 
-    ESP_LOGI(TAG, "preview closed after %u frames", (unsigned)frames);
+    ESP_LOGI(TAG, "preview closed after %u frames%s",
+             (unsigned)frames, handed_off ? " (fast handoff)" : "");
     muse_ui_camera_hint(false);
-    muse_ui_image_hide();
+    if (handed_off) {
+        /* Keep the exact captured frame visible for 2s as confirmation. */
+        muse_ui_image_hide_after(SNAPSHOT_SHOW_MS);
+    } else {
+        muse_ui_image_hide();
+    }
 
 out:
     deinit_camera();
     atomic_store(&s_preview_active, false);
     atomic_store(&s_preview_stop_req, false);
     atomic_store(&s_busy, false);
+    if (handed_off && s_handoff_sem) {
+        xSemaphoreGive(s_handoff_sem);
+    } else if (atomic_exchange(&s_handoff_req, false) && s_handoff_sem) {
+        xSemaphoreGive(s_handoff_sem);
+    }
     vTaskDeleteWithCaps(NULL);
 }
 
@@ -227,8 +267,40 @@ bool lckfb_camera_capture(char **jpeg_base64, const char **error)
     *jpeg_base64 = NULL;
     *error = NULL;
 
-    /* If live preview is open, stop it cleanly before claiming the sensor. */
+    /* Fast path: if live preview is running, grab its next warm frame directly
+     * without paying ~1.5s for deinit + reinit. */
     if (atomic_load(&s_preview_active)) {
+        if (!s_handoff_sem) {
+            s_handoff_sem = xSemaphoreCreateBinary();
+        }
+        if (s_handoff_sem) {
+            int64_t t0 = esp_timer_get_time();
+            xSemaphoreTake(s_handoff_sem, 0);
+            s_handoff_jpg = NULL;
+            s_handoff_len = 0;
+            atomic_store(&s_handoff_req, true);
+            if (xSemaphoreTake(s_handoff_sem, pdMS_TO_TICKS(1500)) == pdTRUE &&
+                s_handoff_jpg && s_handoff_len) {
+                uint8_t *jpg = s_handoff_jpg;
+                size_t jpg_len = s_handoff_len;
+                uint16_t w = s_handoff_w, h = s_handoff_h;
+                s_handoff_jpg = NULL;
+                s_handoff_len = 0;
+                char *b64 = to_base64(jpg, jpg_len);
+                free(jpg);
+                if (b64) {
+                    int ms = (int)((esp_timer_get_time() - t0) / 1000);
+                    ESP_LOGI(TAG, "photo captured (fast handoff %d ms): %ux%u -> %u B JPEG",
+                             ms, (unsigned)w, (unsigned)h, (unsigned)jpg_len);
+                    *jpeg_base64 = b64;
+                    return true;
+                }
+                *error = "camera memory allocation failed";
+                return false;
+            }
+            atomic_store(&s_handoff_req, false);
+        }
+        /* Fallback: stop preview cleanly before cold capture. */
         lckfb_camera_preview_stop();
         for (int i = 0; i < 30 && atomic_load(&s_busy); i++) {
             vTaskDelay(pdMS_TO_TICKS(50));
