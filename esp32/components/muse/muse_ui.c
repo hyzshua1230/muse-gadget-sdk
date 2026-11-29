@@ -2122,14 +2122,23 @@ static bool update_sleep(void)
     return s_dark;
 }
 
-/* Idle's label: whether a press reaches Muse now or waits for Wi-Fi. */
-static const char *idle_name(muse_wifi_state_t wifi)
+/* Idle's label: whether a press reaches Muse now or waits for Wi-Fi / server. */
+static const char *idle_name(muse_wifi_state_t wifi, muse_hatch_state_t hatch)
 {
     static bool joined;   /* since boot: from then on, a drop is reconnecting */
     switch (wifi) {
     case MUSE_WIFI_CONNECTED:
         joined = true;
-        return MODE_NAMES[MUSE_MODE_IDLE];
+        switch (hatch) {
+        case MUSE_HATCH_REACHABLE:
+            return MODE_NAMES[MUSE_MODE_IDLE];
+        case MUSE_HATCH_NOT_SET:
+            return "PAIR MUSE";
+        case MUSE_HATCH_UNREACHABLE:
+            return "MUSE OFFLINE";
+        default:
+            return "CONNECTING MUSE";
+        }
     case MUSE_WIFI_OFF:
         return "WI-FI OFF";
     case MUSE_WIFI_NO_NETWORK:
@@ -2186,7 +2195,9 @@ static void update_chrome(float now)
     if (strcmp(wifi, lv_label_get_text(s_wifi_icon)) != 0) {
         lv_label_set_text(s_wifi_icon, wifi);
     }
-    s_idle_name = idle_name(w.state);
+    muse_hatch_status_t h;
+    muse_hatch_status(&h);
+    s_idle_name = idle_name(w.state, h.state);
     muse_ble_status_t b;
     muse_ble_status(&b);
     const char *ble = b.state != MUSE_BLE_OFF ? LV_SYMBOL_BLUETOOTH : "";
@@ -2208,8 +2219,6 @@ static void update_chrome(float now)
 
     /* Paired, the name has done its job (picking this one out in the Muse
      * app) and the speaker button has replies to mute. */
-    muse_hatch_status_t h;
-    muse_hatch_status(&h);
     bool paired = h.state != MUSE_HATCH_NOT_SET;
 
     /* The gadget's name, until it's paired. Emptied rather than hidden: the
