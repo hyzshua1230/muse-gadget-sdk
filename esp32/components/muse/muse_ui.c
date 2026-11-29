@@ -19,6 +19,13 @@
 #if CONFIG_MUSE_LATEST_REPLY
 #include "muse_latest_reply.h"
 #endif
+#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3
+#include "muse_cyber_desk.h"
+#define MUSE_HAS_CYBER_DESK 1
+#else
+#define MUSE_HAS_CYBER_DESK 0
+#endif
+#define MUSE_HAS_LEFT_TILE (CONFIG_MUSE_LATEST_REPLY || MUSE_HAS_CYBER_DESK)
 
 #include <stdatomic.h>
 #include "muse_options_ui.h"
@@ -166,6 +173,8 @@ static void tile_changed_cb(lv_event_t *e)
     s_face_active = (lv_tileview_get_tile_active(tv) == s_face);
 #if CONFIG_MUSE_LATEST_REPLY
     muse_latest_reply_set_visible(lv_tileview_get_tile_active(tv) == muse_latest_reply_tile());
+#elif MUSE_HAS_CYBER_DESK
+    muse_cyber_desk_set_visible(lv_tileview_get_tile_active(tv) == muse_cyber_desk_tile());
 #endif
 }
 
@@ -191,7 +200,7 @@ bool muse_ui_volume_swiping(void)
     return s_volume_swiping;
 }
 static lv_obj_t *s_settings;
-#if CONFIG_MUSE_LATEST_REPLY
+#if MUSE_HAS_LEFT_TILE
 #define PAGE_DOTS 3
 #else
 #define PAGE_DOTS 2
@@ -748,7 +757,7 @@ static int caption_band_h(void)
 #define SMALL_BAND_Y ((s_tall || s_tv) ? -30 : -3)
 #endif
 
-#if CONFIG_MUSE_CJK_FONT || CONFIG_MUSE_LATIN_FONT || CONFIG_MUSE_LATEST_REPLY
+#if CONFIG_MUSE_CJK_FONT || CONFIG_MUSE_LATIN_FONT || MUSE_HAS_LEFT_TILE
 /* A caption's font off a small screen's band: caption_font(), or with
  * CONFIG_MUSE_LATIN_FONT, Unifont's 8x16 for the whole of a caption with
  * accented letters and no CJK. */
@@ -1513,6 +1522,9 @@ static void build_screen(void)
 #if CONFIG_MUSE_LATEST_REPLY
         muse_latest_reply_build(s_tv, caption_font_for);
         s_face = lv_tileview_add_tile(s_tv, 1, 0, LV_DIR_HOR);
+#elif MUSE_HAS_CYBER_DESK
+        muse_cyber_desk_build(s_tv, caption_font_for);
+        s_face = lv_tileview_add_tile(s_tv, 1, 0, LV_DIR_HOR);
 #else
         s_face = lv_tileview_add_tile(s_tv, 0, 0, LV_DIR_RIGHT);
 #endif
@@ -1524,7 +1536,7 @@ static void build_screen(void)
         muse_theme_set_style_bg_color(s_face, lv_color_black(), 0);
         lv_obj_set_style_bg_opa(s_face, LV_OPA_COVER, 0);
         s_settings = lv_tileview_add_tile(s_tv,
-#if CONFIG_MUSE_LATEST_REPLY
+#if MUSE_HAS_LEFT_TILE
             2,
 #else
             1,
@@ -2166,7 +2178,7 @@ static void update_chrome(float now)
         s_swipe_enabled = !page || !subpage;
         update_tileview_swipe();
         bool hide_dots = page && subpage;
-#if CONFIG_MUSE_LATEST_REPLY
+#if MUSE_HAS_LEFT_TILE
         int selected = page ? 2 : lv_tileview_get_tile_active(s_tv) == s_face ? 1 : 0;
 #else
         int selected = page;
@@ -2179,7 +2191,7 @@ static void update_chrome(float now)
             }
             s_shown_page = shown;
         }
-#if CONFIG_MUSE_LATEST_REPLY
+#if MUSE_HAS_LEFT_TILE
         muse_settings_ui_tick(page);
 #else
         muse_settings_ui_tick(lv_obj_get_scroll_x(s_tv) > 0);
@@ -2651,6 +2663,12 @@ void muse_ui_request_snapshot(void)
     s_snapshot = true;
 }
 
+static volatile int s_req_page = -1;
+void muse_ui_request_page(int page)
+{
+    s_req_page = page;
+}
+
 /* A legacy custom C renderer can keep its original four-function API. */
 __attribute__((weak)) void muse_pixel_set_background(uint32_t rgb) {(void)rgb;}
 
@@ -2675,7 +2693,31 @@ static void frame_tick(lv_timer_t *timer)
 #endif
 #if CONFIG_MUSE_LATEST_REPLY
     muse_latest_reply_tick();
+#elif MUSE_HAS_CYBER_DESK
+    muse_cyber_desk_tick();
 #endif
+    if (s_req_page >= 0) {
+        int req = s_req_page;
+        s_req_page = -1;
+        muse_state_set_asleep(false);
+        muse_state_poke();
+        if (s_tv) {
+#if MUSE_HAS_CYBER_DESK
+            lv_obj_t *target = (req == 1) ? muse_cyber_desk_tile() : (req == 2) ? s_settings : s_face;
+#else
+            lv_obj_t *target = (req == 2) ? s_settings : s_face;
+#endif
+            if (target) {
+                s_swipe_enabled = true;
+                update_tileview_swipe();
+                lv_tileview_set_tile(s_tv, target, LV_ANIM_ON);
+                s_face_active = (target == s_face);
+#if MUSE_HAS_CYBER_DESK
+                muse_cyber_desk_set_visible(target == muse_cyber_desk_tile());
+#endif
+            }
+        }
+    }
     update_control_hints(muse_state_mode(NULL));
     if (s_snapshot) {
         s_snapshot = false;
@@ -2743,7 +2785,7 @@ static void frame_tick(lv_timer_t *timer)
         return;   /* the image covers the face */
     }
     if (s_tv && lv_obj_get_scroll_x(s_tv) !=
-#if CONFIG_MUSE_LATEST_REPLY
+#if MUSE_HAS_LEFT_TILE
         s_w
 #else
         0
@@ -2906,6 +2948,10 @@ void muse_ui_show_face(void)
     s_swipe_enabled = true;
     update_tileview_swipe();   /* still locked while the screen mic is held */
     lv_tileview_set_tile(s_tv, s_face, muse_board->epaper ? LV_ANIM_OFF : LV_ANIM_ON);
+    s_face_active = true;
+#if MUSE_HAS_CYBER_DESK
+    muse_cyber_desk_set_visible(false);
+#endif
 }
 
 void muse_ui_set_swipe_enabled(bool enabled)

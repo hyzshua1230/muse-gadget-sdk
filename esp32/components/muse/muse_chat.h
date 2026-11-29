@@ -102,6 +102,9 @@ void muse_hatch_turn_cancel(void);
  */
 #define MUSE_CHAT_PHOTO_MAX (256u * 1024u)
 bool muse_chat_attach_jpeg(char *jpeg_base64, size_t len, uint32_t note);
+/* Hands-free Look & Answer: starts a spoken multimodal turn with `prompt` and
+ * `jpeg_base64` (takes ownership and frees `jpeg_base64`), followed by hatch_reply(). */
+bool muse_hatch_photo_turn(const char *prompt, char *jpeg_base64, size_t len);
 /* The note muse_hatch_turn_begin() just started (voice task). */
 uint32_t muse_chat_note_id(void);
 

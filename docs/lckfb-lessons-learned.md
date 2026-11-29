@@ -75,3 +75,18 @@
 ### 3. 双形象（赛博小黑猫 / 经典 Muse）零重启热切换与内部 RAM 优化
 - 通过受版本控制的 `muse_pixel_mux.c` + `muse_pixel_cybercat.c` 替代原先被 `.gitignore` 忽略的 `avatar/muse_pixel.c`，支持在 **设置 → 声音与显示**、语音口令（“切换成小黑猫 / 切换成经典形象”）及串口 `>skin=0/1` 实时热切换并持久化至 NVS（`av_skin`）。
 - 将 `muse_pixel_cybercat.c` 中的静态渲染缓冲标记为 `EXT_RAM_BSS_ATTR` 移入 PSRAM，额外释放约 **8.6 KB** 内部 SRAM。
+
+---
+
+## 2026-11-29 | 免按键「看一眼就回答」与赛博桌面副屏（时钟 + 天气 + 番茄钟）
+
+### 1. 纯语音免按键「看一眼就回答」（`muse_vision_look.cpp` + `muse_hatch_photo_turn`）
+- 在 `muse_voice_call.cpp` 中识别视觉提问意图（如“看一眼 / 看看 / 面前 / 眼前 / 手里 / 桌上 / 这是什么 / 拍张照看看”），并在整句转写完成（`USER_TEXT` / `RESPONSE_CREATED` / `INPUT_SUPPRESSED`）后再安全收尾实时通话，保证完整保留用户问题。
+- 抓拍 320×240 JPEG（若实时预览已开启自动走 160 ms Fast Handoff，冷启动约 1.6 s 并回显快照 2 s），优先走已配对的 **Muse VM 原生多模态会话（`muse_hatch_photo_turn` + Qwen TTS 播报）**，当 Muse 云端不可达时自动尝试百炼 `qwen-vl-plus` 兜底；支持串口 `>look=<问题>` 调试。
+
+### 2. 赛博桌面副屏（右滑像素时钟 + 实时天气 + 25 分钟番茄钟，`muse_cyber_desk.c`）
+- 在主界面 Tileview 左侧挂载 `(0, 0)` 副屏页（手指**右滑**进入副屏，左滑回主界面，再左滑进设置，底部三枚页码点同步高亮；USB 供电下处于副屏或番茄钟运行中保持常亮）。
+- **避坑**：
+  1. 天气拉取采用 **国内纯 HTTP 接口**（`myip.ipip.net` 自动定位城市 + `t.weather.itboy.net` 实时天气），实现 **0 字节 mbedTLS 内部 RAM 占用**，避免与 `link.noise_ctrl` / `muse_chat_session` 双路长连 TLS 争抢内部堆。
+  2. ESP-IDF 的 `portENTER_CRITICAL` 自旋锁内严禁调用 `ESP_LOG*` / `printf`（会触发 `flockfile` 递归互斥锁断言 `abort()`），日志输出必须置于 `portEXIT_CRITICAL` 之后。
+- **25 分钟番茄专注倒计时**：到点自动累加今日番茄数、切入 5 分钟休息倒计时，并自动滑回**赛博小黑猫**主界面，播放提示音与 Qwen TTS 口型同步语音提醒休息（长按“重置”键或串口 `>pomo=demo=5` 可触发 5 秒实拍演示）。

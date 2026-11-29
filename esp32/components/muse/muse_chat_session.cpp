@@ -189,6 +189,7 @@ enum cmd_type_t : uint8_t {
     CMD_CONNECT, CMD_FORGET, CMD_BEGIN, CMD_END, CMD_CANCEL, CMD_TEXT, CMD_TEXT_CANCEL, CMD_WAKE, CMD_INCOMING, CMD_OPTION,
 #if CONFIG_MUSE_PHOTO_NOTES
     CMD_PHOTO,
+    CMD_PHOTO_TURN,
 #endif
 };
 
@@ -1399,6 +1400,67 @@ static void photo_attach(char *photo, size_t len, uint32_t gen)
     }
     s_turn.photo = photo;
     s_turn.photo_len = len;
+}
+
+static char s_photo_turn_prompt[256];
+
+static void photo_turn_begin(char *photo, size_t len, uint32_t gen)
+{
+    if (gen != s_gen.load()) {
+        free(photo);
+        return;
+    }
+    if (!turn_start(gen, false)) {
+        free(photo);
+        return;
+    }
+    cJSON *pjson = cJSON_CreateString(s_photo_turn_prompt[0] ? s_photo_turn_prompt : "请用简短自然的中文描述你眼前看到的画面并回答我的问题。");
+    char *escaped = pjson ? cJSON_PrintUnformatted(pjson) : nullptr;
+    cJSON_Delete(pjson);
+    if (!escaped) {
+        free(photo);
+        turn_fail("OUT OF MEMORY");
+        return;
+    }
+
+    char head[640];
+    int hlen = snprintf(head, sizeof(head),
+                        "{\"message\":%s,\"output_modality\":\"text\",\"device\":\"" MUSE_CHAT_SPOKEN_DEVICE "\","
+                        "\"items\":[{\"type\":\"image\",\"mime_type\":\"image/jpeg\",\"filename\":\"photo.jpg\",\"data_base64\":\"",
+                        escaped);
+    cJSON_free(escaped);
+
+    s_turn.chat_id = (hlen > 0 && (size_t)hlen < sizeof(head))
+        ? open_stream(K_CHAT, "POST", "/chat/stream", "application/json", nullptr, nullptr, false)
+        : 0;
+    bool ok = s_turn.chat_id != 0 &&
+              send_body(s_turn.chat_id, reinterpret_cast<const uint8_t *>(head), (size_t)hlen, false);
+
+    for (size_t off = 0; ok && s_gen.load() == gen && off < len; off += CHAT_PART) {
+        size_t n = len - off < CHAT_PART ? len - off : CHAT_PART;
+        ok = send_body(s_turn.chat_id, reinterpret_cast<const uint8_t *>(photo) + off, n, false);
+    }
+    free(photo);
+
+    if (ok && s_gen.load() != gen) {
+        turn_finish();
+        return;
+    }
+    if (ok) {
+        ok = send_body(s_turn.chat_id, reinterpret_cast<const uint8_t *>(MUSE_CHAT_PHOTO_TAIL),
+                       sizeof(MUSE_CHAT_PHOTO_TAIL) - 1, true);
+    }
+    if (!ok) {
+        disconnect("photo_turn failed");
+        turn_fail("CAN'T REACH MUSE");
+        return;
+    }
+    s_turn.body_sent = (size_t)hlen + len + sizeof(MUSE_CHAT_PHOTO_TAIL) - 1;
+    ESP_LOGI(TAG, "photo turn posted: %u byte request", (unsigned)s_turn.body_sent);
+    mark(M_SENT);
+    s_turn.chat_posted = true;
+    s_turn.chat_us = s_turn.last_event_us = now_us();
+    s_turn.phase = P_WAIT_REPLY;
 }
 #endif
 
@@ -2824,6 +2886,9 @@ static void handle(const cmd_t &cmd)
     case CMD_PHOTO:
         photo_attach(cmd.text, cmd.len, cmd.gen);
         break;
+    case CMD_PHOTO_TURN:
+        photo_turn_begin(cmd.text, cmd.len, cmd.gen);
+        break;
 #endif
     case CMD_INCOMING:
         if (cmd.gen != s_gen.load()) {
@@ -3213,6 +3278,26 @@ extern "C" bool muse_chat_attach_jpeg(char *jpeg_base64, size_t len, uint32_t no
         return false;
     }
     cmd_t cmd{ CMD_PHOTO, note, jpeg_base64, len };
+    if (xQueueSend(s_cmds, &cmd, pdMS_TO_TICKS(1000)) != pdTRUE) {
+        free(jpeg_base64);
+        return false;
+    }
+    return true;
+}
+
+extern "C" bool muse_hatch_photo_turn(const char *prompt, char *jpeg_base64, size_t len)
+{
+    if (!s_cmds || len > MUSE_CHAT_PHOTO_MAX || !muse_chat_is_jpeg_base64(jpeg_base64, len)) {
+        free(jpeg_base64);
+        return false;
+    }
+    strlcpy(s_photo_turn_prompt, prompt ? prompt : "", sizeof(s_photo_turn_prompt));
+#if CONFIG_MUSE_RESEND_NOTES
+    s_last_fail = MUSE_CHAT_FAIL_NONE;
+#endif
+    uint32_t gen = ++s_gen;
+    drain_out();
+    cmd_t cmd{ CMD_PHOTO_TURN, gen, jpeg_base64, len };
     if (xQueueSend(s_cmds, &cmd, pdMS_TO_TICKS(1000)) != pdTRUE) {
         free(jpeg_base64);
         return false;

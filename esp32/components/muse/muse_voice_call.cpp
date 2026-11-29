@@ -74,8 +74,11 @@
 #include "muse_voice_call_core.h"
 #if CONFIG_MUSE_LCKFB_CAMERA
 #include "boards/lckfb_camera.h"
+#include "muse_vision_look.h"
+#include "muse_cyber_desk.h"
 extern "C" {
 #include "muse_settings.h"
+#include "muse_ui.h"
 }
 #endif
 #include "muse_voice_call_priv.h"
@@ -290,7 +293,24 @@ static void reset_user_heard(void)
     s_cam_cmd_fired = false;
 }
 
-static void check_camera_voice_cmd(const char *heard)
+static bool is_vision_look_cmd(const char *clean)
+{
+    return strstr(clean, "看一眼") || strstr(clean, "看一下") ||
+           strstr(clean, "看下") || strstr(clean, "看看") ||
+           strstr(clean, "瞧一眼") || strstr(clean, "瞧瞧") ||
+           strstr(clean, "瞅一眼") || strstr(clean, "瞅瞅") ||
+           strstr(clean, "面前") || strstr(clean, "眼前") ||
+           strstr(clean, "手里") || strstr(clean, "手裡") ||
+           strstr(clean, "手上") || strstr(clean, "桌上") ||
+           strstr(clean, "桌子上") || strstr(clean, "这是什么") ||
+           strstr(clean, "這是什麼") || strstr(clean, "這是什么") ||
+           strstr(clean, "拍张照") || strstr(clean, "拍張照") ||
+           strstr(clean, "拍照看") || strstr(clean, "拍照识") ||
+           strstr(clean, "帮我认") || strstr(clean, "幫我認") ||
+           strstr(clean, "识别一下") || strstr(clean, "識別一下");
+}
+
+static void check_camera_voice_cmd(const char *heard, bool sentence_complete)
 {
     if (!heard || !heard[0] || s_cam_cmd_fired) {
         return;
@@ -320,6 +340,41 @@ static void check_camera_voice_cmd(const char *heard)
         muse_settings_set_avatar_skin(0);
         return;
     }
+    if (strstr(clean, "番茄钟") || strstr(clean, "番茄鐘") || strstr(clean, "专注模式") || strstr(clean, "專注模式")) {
+        s_cam_cmd_fired = true;
+        if (strstr(clean, "停") || strstr(clean, "关") || strstr(clean, "關") || strstr(clean, "重置")) {
+            ESP_LOGI(TAG, "voice cmd: reset pomodoro (%s)", clean);
+            muse_cyber_desk_pomo_reset();
+        } else {
+            ESP_LOGI(TAG, "voice cmd: start pomodoro + show desk (%s)", clean);
+            muse_cyber_desk_pomo_start();
+            muse_ui_request_page(1);
+            muse_voice_call_end();
+        }
+        return;
+    }
+    if (strstr(clean, "打开副屏") || strstr(clean, "打開副屏") ||
+        strstr(clean, "切到副屏") || strstr(clean, "桌面时钟") || strstr(clean, "桌面時鐘")) {
+        s_cam_cmd_fired = true;
+        ESP_LOGI(TAG, "voice cmd: show cyber desk (%s)", clean);
+        muse_ui_request_page(1);
+        muse_voice_call_end();
+        return;
+    }
+
+    bool has_preview_word = strstr(clean, "预览") || strstr(clean, "預覽");
+    if (!has_preview_word && is_vision_look_cmd(clean)) {
+        if (!sentence_complete) {
+            /* Wait for speech completion so we capture the user's full question! */
+            return;
+        }
+        s_cam_cmd_fired = true;
+        ESP_LOGI(TAG, "voice cmd: hands-free Look & Answer (%s)", clean);
+        s_flush_req.fetch_add(1);
+        muse_vision_look_request(heard);
+        muse_voice_call_end();
+        return;
+    }
 
     bool want_close = strstr(clean, "关闭") || strstr(clean, "關閉") ||
                       strstr(clean, "关掉") || strstr(clean, "關掉") ||
@@ -328,7 +383,7 @@ static void check_camera_voice_cmd(const char *heard)
     bool has_cam = strstr(clean, "摄像头") || strstr(clean, "攝像頭") ||
                    strstr(clean, "摄像") || strstr(clean, "攝像") ||
                    strstr(clean, "相机") || strstr(clean, "相機") ||
-                   strstr(clean, "预览") || strstr(clean, "預覽") ||
+                   has_preview_word ||
                    strstr(clean, "camera") || strstr(clean, "Camera");
     if (!has_cam) {
         return;
@@ -956,6 +1011,9 @@ static void on_line(void *ctx, const char *line, size_t len)
         s_stat_rx_last_us = 0;
         break;
     case MUSE_VC_EV_RESPONSE_CREATED:
+#if CONFIG_MUSE_LCKFB_CAMERA
+        check_camera_voice_cmd(s_user_heard, true);
+#endif
         s_reply[0] = '\0';
         s_stat_rx_last_us = 0;
         break;
@@ -983,7 +1041,7 @@ static void on_line(void *ctx, const char *line, size_t len)
                     s_user_heard[s_user_heard_len] = '\0';
                 }
                 ESP_LOGI(TAG, "user_delta: %s", s_user_heard);
-                check_camera_voice_cmd(s_user_heard);
+                check_camera_voice_cmd(s_user_heard, false);
             }
         }
 #endif
@@ -994,7 +1052,7 @@ static void on_line(void *ctx, const char *line, size_t len)
             char heard[256];
             if (muse_vc_json_unescape(ev.text, heard, sizeof(heard))) {
                 ESP_LOGI(TAG, "user_text: %s", heard);
-                check_camera_voice_cmd(heard);
+                check_camera_voice_cmd(heard, true);
             }
         }
 #endif
@@ -1003,6 +1061,9 @@ static void on_line(void *ctx, const char *line, size_t len)
         }
         break;
     case MUSE_VC_EV_INPUT_SUPPRESSED:
+#if CONFIG_MUSE_LCKFB_CAMERA
+        check_camera_voice_cmd(s_user_heard, true);
+#endif
         if (before) {
             ESP_LOGI(TAG, "input suppressed (side speech)");
             emit(MUSE_VOICE_CALL_EV_SUPPRESSED, nullptr);

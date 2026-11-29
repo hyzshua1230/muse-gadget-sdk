@@ -41,6 +41,9 @@
 #if CONFIG_MUSE_LCKFB_CAMERA
 #include "boards/lckfb_camera.h"
 #endif
+#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3
+#include "muse_vision_look.h"
+#endif
 #include "muse_settings.h"
 #include "muse_motion.h"
 #include "muse_state.h"
@@ -1547,6 +1550,22 @@ static size_t fill_suppressed_cue(int16_t *dst, size_t max_frames, size_t *pos)
     return max_frames;
 }
 
+#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3
+static bool vision_abort_check(void)
+{
+    if (atomic_load(&s_shutdown)) return true;
+    muse_input_event_t ev;
+    while (xQueuePeek(s_queue, &ev, 0) == pdTRUE) {
+        if (ev.type == MUSE_PTT_DOWN || ev.type == MUSE_PTT_END_CALL) {
+            return true;
+        }
+        xQueueReceive(s_queue, &ev, 0);
+        muse_input_clear_call_pending(ev.mark);
+    }
+    return false;
+}
+#endif
+
 static void run_call(bool ptt, size_t waking_chunks, bool play_wake_ack)
 {
     static int16_t out[MUSE_AUDIO_CHUNK];
@@ -1810,6 +1829,12 @@ static void run_call(bool ptt, size_t waking_chunks, bool play_wake_ack)
         lckfb_camera_preview_check_pending();
     }
 #endif
+#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3
+    if (muse_vision_has_pending()) {
+        /* Let Realtime call cleanup settle before snapping photo + posting Hatch turn. */
+        vTaskDelay(pdMS_TO_TICKS(250));
+    }
+#endif
 }
 #endif
 
@@ -1839,7 +1864,12 @@ static void voice_task(void *arg)
             /* The wake word opt-in keeps the codecs powered. Not
              * muse_wakeword_listening(): it reads false while resting, and
              * briefly after a reply until the wake task applies playback off. */
-            bool rest = asleep && battery && !s_chirp && !s_mp3test && !s_loopback && !s_selftest && !muse_wakeword_enabled();
+            bool rest = asleep && battery && !s_chirp && !s_mp3test && !s_loopback && !s_selftest &&
+                        !muse_wakeword_enabled()
+#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3
+                        && !muse_vision_has_pending()
+#endif
+                        ;
 #if HOLD_NOTES
             /* A press goes first: send_held() leaves it queued and returns
              * without backing off, so retrying before it's read would spin. */
@@ -1931,6 +1961,22 @@ static void voice_task(void *arg)
                 muse_wakeword_set_playback(false);
                 pre_reset();
             }
+#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3
+            if (muse_vision_has_pending()) {
+                muse_wifi_power(MUSE_WIFI_FULL);
+                if (muse_vision_run_pending(false, vision_abort_check)) {
+                    bool delivered;
+                    pending_down = hatch_reply(&delivered, "正在思考画面...");
+                    pre_reset();
+                    if (!pending_down && muse_state_mode(NULL) != MUSE_MODE_IDLE) {
+                        muse_state_make_happy();
+                        go_idle("");
+                    }
+                    continue;
+                }
+                pre_reset();
+            }
+#endif
             /* A press goes first (a waking one too: it may only wake Muse). */
             muse_input_event_t next;
             if (xQueuePeek(s_queue, &next, 0) != pdTRUE && muse_hatch_incoming()) {

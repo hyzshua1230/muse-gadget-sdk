@@ -46,6 +46,10 @@
 #if CONFIG_MUSE_LCKFB_CAMERA
 #include "boards/lckfb_camera.h"
 #endif
+#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3
+#include "muse_vision_look.h"
+#include "muse_cyber_desk.h"
+#endif
 #include "muse_menu.h"
 #if CONFIG_MUSE_MIRROR
 #include "muse_mirror.h"
@@ -514,6 +518,9 @@ static void check_sleep(void)
         return;
     }
     if (muse_voice_in_call()) return;
+#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3
+    if (muse_cyber_desk_keep_awake()) return;
+#endif
     int after = muse_settings_sleep_s();
     float mode_t;
     if (after && !muse_state_asleep() && muse_state_mode(&mode_t) == MUSE_MODE_IDLE
@@ -1052,6 +1059,69 @@ static bool console_command(char *line, bool whole)
     }
     if (!strcmp(line, "skin")) {
         printf("@skin value=%d\n", muse_settings_avatar_skin());
+        return true;
+    }
+    if (!strcmp(line, "look") || !strncmp(line, "look=", 5)) {
+        const char *q = line[4] == '=' ? line + 5 : NULL;
+        muse_vision_look_request(q);
+        printf("@look queued=1\n");
+        fflush(stdout);
+        return true;
+    }
+    if (!strcmp(line, "ui=desk")) {
+        muse_ui_request_page(1);
+        printf("@ui page=\"desk\"\n");
+        fflush(stdout);
+        return true;
+    }
+    if (!strcmp(line, "ui=face")) {
+        muse_ui_request_page(0);
+        printf("@ui page=\"face\"\n");
+        fflush(stdout);
+        return true;
+    }
+    if (!strcmp(line, "ui=settings")) {
+        muse_ui_request_page(2);
+        printf("@ui page=\"settings\"\n");
+        fflush(stdout);
+        return true;
+    }
+    if (!strcmp(line, "pomo=start")) {
+        muse_cyber_desk_pomo_start();
+        printf("@pomo cmd=\"start\"\n");
+        fflush(stdout);
+        return true;
+    }
+    if (!strcmp(line, "pomo=pause")) {
+        muse_cyber_desk_pomo_pause_toggle();
+        printf("@pomo cmd=\"pause\"\n");
+        fflush(stdout);
+        return true;
+    }
+    if (!strcmp(line, "pomo=reset") || !strcmp(line, "pomo=stop")) {
+        muse_cyber_desk_pomo_reset();
+        printf("@pomo cmd=\"reset\"\n");
+        fflush(stdout);
+        return true;
+    }
+    if (!strncmp(line, "pomo=demo", 9)) {
+        int s = line[9] == '=' ? atoi(line + 10) : 5;
+        muse_cyber_desk_pomo_demo_seconds(s > 0 ? s : 5);
+        printf("@pomo cmd=\"demo\" secs=%d\n", s > 0 ? s : 5);
+        fflush(stdout);
+        return true;
+    }
+    if (!strcmp(line, "desk") || !strcmp(line, "desk.status")) {
+        char jbuf[256];
+        muse_cyber_desk_status_json(jbuf, sizeof(jbuf));
+        printf("@desk %s\n", jbuf);
+        fflush(stdout);
+        return true;
+    }
+    if (!strcmp(line, "desk.weather")) {
+        muse_cyber_desk_refresh_weather();
+        printf("@desk weather_refresh=1\n");
+        fflush(stdout);
         return true;
     }
 #endif
