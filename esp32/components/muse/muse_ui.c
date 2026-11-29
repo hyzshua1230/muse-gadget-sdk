@@ -2665,7 +2665,15 @@ static void frame_tick(lv_timer_t *timer)
     if (mode != s_last_mode) {
         if (muse_voice_in_call()) s_level = 0;   /* do not smooth speaker energy into the mic meter */
         if (mode == MUSE_MODE_LISTENING) {
+#if CONFIG_MUSE_LCKFB_CAMERA
+            /* Keep the live viewfinder / fast-handoff snapshot seamlessly on screen
+             * instead of flashing to the face when PTT starts. */
+            if (!lckfb_camera_preview_active()) {
+                image_hide_locked();
+            }
+#else
             image_hide_locked();
+#endif
             muse_ui_show_face();
         }
 #if CONFIG_MUSE_VOICE_NOTE_TOGGLE

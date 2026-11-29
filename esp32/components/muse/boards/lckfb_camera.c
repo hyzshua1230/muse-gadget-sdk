@@ -35,7 +35,7 @@ static const char *TAG = "lckfb_cam";
 
 #define PREVIEW_TIMEOUT_MS 60000
 #define PREVIEW_FRAME_DELAY_MS 60
-#define SNAPSHOT_SHOW_MS 2000
+#define SNAPSHOT_SHOW_MS 1500
 
 static bool s_inited;
 static atomic_bool s_busy;
