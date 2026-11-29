@@ -1100,7 +1100,20 @@ static bool console_command(char *line, bool whole)
     }
     if (!strcmp(line, "pomo=reset") || !strcmp(line, "pomo=stop")) {
         muse_cyber_desk_pomo_reset();
-        printf("@pomo cmd=\"reset\"\n");
+        printf("@pomo cmd=\"reset\" focus_min=%d\n", muse_settings_pomo_mins());
+        fflush(stdout);
+        return true;
+    }
+    if (!strncmp(line, "pomo=min=", 9)) {
+        int m = atoi(line + 9);
+        muse_cyber_desk_pomo_set_minutes(m);
+        printf("@pomo cmd=\"set_min\" focus_min=%d\n", muse_settings_pomo_mins());
+        fflush(stdout);
+        return true;
+    }
+    if (!strcmp(line, "pomo=cycle")) {
+        muse_cyber_desk_pomo_cycle_preset();
+        printf("@pomo cmd=\"cycle\" focus_min=%d\n", muse_settings_pomo_mins());
         fflush(stdout);
         return true;
     }

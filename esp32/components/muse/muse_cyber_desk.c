@@ -26,7 +26,13 @@
 
 static const char *TAG = "cyber_desk";
 
-#define FOCUS_SECS (25 * 60)
+static inline int focus_secs_cfg(void)
+{
+    int m = muse_settings_pomo_mins();
+    if (m < 1) m = 25;
+    if (m > 180) m = 180;
+    return m * 60;
+}
 #define BREAK_SECS (5 * 60)
 
 /* Pixel-art clock canvas dimensions (fits nicely in a 304x72 cyber card). */
@@ -71,8 +77,8 @@ static int s_drawn_colon = -1;
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static pomo_state_t s_pomo_state = POMO_IDLE;
 static pomo_state_t s_paused_from = POMO_FOCUS;
-static int s_pomo_total_s = FOCUS_SECS;
-static int s_pomo_rem_s = FOCUS_SECS;
+static int s_pomo_total_s = 25 * 60;
+static int s_pomo_rem_s = 25 * 60;
 static int64_t s_pomo_deadline_us = 0;
 static int s_pomo_completed = 0;
 static bool s_pomo_ui_dirty = true;
@@ -386,6 +392,7 @@ void muse_cyber_desk_refresh_weather(void)
 
 void muse_cyber_desk_pomo_start(void)
 {
+    int fsecs = focus_secs_cfg();
     int64_t now = esp_timer_get_time();
     portENTER_CRITICAL(&s_lock);
     if (s_pomo_state == POMO_PAUSED) {
@@ -393,17 +400,19 @@ void muse_cyber_desk_pomo_start(void)
         s_pomo_deadline_us = now + (int64_t)s_pomo_rem_s * 1000000LL;
     } else {
         s_pomo_state = POMO_FOCUS;
-        s_pomo_total_s = FOCUS_SECS;
-        s_pomo_rem_s = FOCUS_SECS;
-        s_pomo_deadline_us = now + (int64_t)FOCUS_SECS * 1000000LL;
+        s_pomo_total_s = fsecs;
+        s_pomo_rem_s = fsecs;
+        s_pomo_deadline_us = now + (int64_t)fsecs * 1000000LL;
     }
     s_pomo_ui_dirty = true;
+    int rem = s_pomo_rem_s;
     portEXIT_CRITICAL(&s_lock);
-    ESP_LOGI(TAG, "pomodoro started (%d s)", s_pomo_rem_s);
+    ESP_LOGI(TAG, "pomodoro started (%d s)", rem);
 }
 
 void muse_cyber_desk_pomo_pause_toggle(void)
 {
+    int fsecs = focus_secs_cfg();
     int64_t now = esp_timer_get_time();
     portENTER_CRITICAL(&s_lock);
     if (s_pomo_state == POMO_FOCUS || s_pomo_state == POMO_BREAK) {
@@ -416,9 +425,9 @@ void muse_cyber_desk_pomo_pause_toggle(void)
         s_pomo_deadline_us = now + (int64_t)s_pomo_rem_s * 1000000LL;
     } else {
         s_pomo_state = POMO_FOCUS;
-        s_pomo_total_s = FOCUS_SECS;
-        s_pomo_rem_s = FOCUS_SECS;
-        s_pomo_deadline_us = now + (int64_t)FOCUS_SECS * 1000000LL;
+        s_pomo_total_s = fsecs;
+        s_pomo_rem_s = fsecs;
+        s_pomo_deadline_us = now + (int64_t)fsecs * 1000000LL;
     }
     s_pomo_ui_dirty = true;
     portEXIT_CRITICAL(&s_lock);
@@ -426,14 +435,47 @@ void muse_cyber_desk_pomo_pause_toggle(void)
 
 void muse_cyber_desk_pomo_reset(void)
 {
+    int fsecs = focus_secs_cfg();
     portENTER_CRITICAL(&s_lock);
     s_pomo_state = POMO_IDLE;
-    s_pomo_total_s = FOCUS_SECS;
-    s_pomo_rem_s = FOCUS_SECS;
+    s_pomo_total_s = fsecs;
+    s_pomo_rem_s = fsecs;
     s_pomo_deadline_us = 0;
     s_pomo_ui_dirty = true;
     portEXIT_CRITICAL(&s_lock);
-    ESP_LOGI(TAG, "pomodoro reset to 25:00");
+    ESP_LOGI(TAG, "pomodoro reset to %d min", fsecs / 60);
+}
+
+void muse_cyber_desk_pomo_set_minutes(int mins)
+{
+    if (mins < 1) mins = 1;
+    if (mins > 180) mins = 180;
+    muse_settings_set_pomo_mins(mins);
+    int fsecs = mins * 60;
+    portENTER_CRITICAL(&s_lock);
+    if (s_pomo_state == POMO_IDLE || s_pomo_state == POMO_PAUSED) {
+        s_pomo_state = POMO_IDLE;
+        s_pomo_total_s = fsecs;
+        s_pomo_rem_s = fsecs;
+        s_pomo_deadline_us = 0;
+    }
+    s_pomo_ui_dirty = true;
+    portEXIT_CRITICAL(&s_lock);
+    ESP_LOGI(TAG, "pomodoro default set to %d min", mins);
+}
+
+void muse_cyber_desk_pomo_cycle_preset(void)
+{
+    static const int PRESETS[] = { 5, 15, 25, 30, 45, 60 };
+    int cur = muse_settings_pomo_mins();
+    int next = PRESETS[0];
+    for (size_t i = 0; i < sizeof(PRESETS) / sizeof(PRESETS[0]); i++) {
+        if (PRESETS[i] > cur) {
+            next = PRESETS[i];
+            break;
+        }
+    }
+    muse_cyber_desk_pomo_set_minutes(next);
 }
 
 void muse_cyber_desk_pomo_demo_seconds(int seconds)
@@ -465,11 +507,25 @@ void muse_cyber_desk_status_json(char *out, size_t cap)
     strlcpy(cond, s_cond, sizeof(cond));
     portEXIT_CRITICAL(&s_lock);
 
+    int fmin = muse_settings_pomo_mins();
     snprintf(out, cap,
-             "{\"visible\":%s,\"pomo_state\":\"%s\",\"rem_s\":%d,\"completed\":%d,"
+             "{\"visible\":%s,\"pomo_state\":\"%s\",\"focus_min\":%d,\"rem_s\":%d,\"completed\":%d,"
              "\"weather_ok\":%s,\"city\":\"%s\",\"cond\":\"%s\",\"temp_c\":%d}",
-             s_visible ? "true" : "false", st, rem, comp,
+             s_visible ? "true" : "false", st, fmin, rem, comp,
              wok ? "true" : "false", city, cond, tc);
+}
+
+static void on_time_clicked(lv_event_t *e)
+{
+    (void)e;
+    muse_state_poke();
+    pomo_state_t st;
+    portENTER_CRITICAL(&s_lock);
+    st = s_pomo_state;
+    portEXIT_CRITICAL(&s_lock);
+    if (st == POMO_IDLE || st == POMO_PAUSED) {
+        muse_cyber_desk_pomo_cycle_preset();
+    }
 }
 
 static void on_start_clicked(lv_event_t *e)
@@ -585,7 +641,14 @@ lv_obj_t *muse_cyber_desk_build(lv_obj_t *tv, muse_cyber_desk_font_fn_t font_for
     lv_label_set_text(cat_badge, "=^.^=\nCYBER");
     lv_obj_align(cat_badge, LV_ALIGN_RIGHT_MID, -8, 0);
 
-    /* 3. 25-Min Cyber Pomodoro Focus Card (y=119..210) */
+    /* 3. Cyber Pomodoro Focus Card (y=119..210) */
+    int init_secs = focus_secs_cfg();
+    portENTER_CRITICAL(&s_lock);
+    s_pomo_total_s = init_secs;
+    s_pomo_rem_s = init_secs;
+    s_pomo_ui_dirty = true;
+    portEXIT_CRITICAL(&s_lock);
+
     s_pomo_card = lv_obj_create(s_tile);
     style_cyber_card(s_pomo_card, 0x0C1324, 0x264068);
     lv_obj_set_size(s_pomo_card, 304, 90);
@@ -594,14 +657,22 @@ lv_obj_t *muse_cyber_desk_build(lv_obj_t *tv, muse_cyber_desk_font_fn_t font_for
     s_pomo_title_lbl = lv_label_create(s_pomo_card);
     lv_obj_set_style_text_font(s_pomo_title_lbl, cjk, 0);
     lv_obj_set_style_text_color(s_pomo_title_lbl, lv_color_hex(0x00F5D4), 0);
-    lv_label_set_text(s_pomo_title_lbl, "番茄专注 · 25分钟");
+    lv_label_set_text_fmt(s_pomo_title_lbl, "番茄专注·%d分(点时间改)", init_secs / 60);
     lv_obj_align(s_pomo_title_lbl, LV_ALIGN_TOP_LEFT, 10, 7);
 
     s_pomo_time_lbl = lv_label_create(s_pomo_card);
     lv_obj_set_style_text_font(s_pomo_time_lbl, &lv_font_unscii_16, 0);
     lv_obj_set_style_text_color(s_pomo_time_lbl, lv_color_hex(0xFFFFFF), 0);
-    lv_label_set_text(s_pomo_time_lbl, "25:00");
+    lv_label_set_text_fmt(s_pomo_time_lbl, "%02d:00", init_secs / 60);
     lv_obj_align(s_pomo_time_lbl, LV_ALIGN_TOP_LEFT, 12, 31);
+
+    /* Transparent touch area over title + time readout to cycle duration presets */
+    lv_obj_t *time_hit = lv_obj_create(s_pomo_card);
+    lv_obj_remove_style_all(time_hit);
+    lv_obj_set_size(time_hit, 190, 56);
+    lv_obj_align(time_hit, LV_ALIGN_TOP_LEFT, 4, 4);
+    lv_obj_add_flag(time_hit, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(time_hit, on_time_clicked, LV_EVENT_CLICKED, NULL);
 
     s_pomo_sub_lbl = lv_label_create(s_pomo_card);
     lv_obj_set_style_text_font(s_pomo_sub_lbl, cjk, 0);
@@ -725,8 +796,10 @@ void muse_cyber_desk_tick(void)
     /* 2. Advance Pomodoro timer EVEN when user is on the Face tile! */
     bool fire_focus_done = false;
     bool fire_break_done = false;
+    int finished_focus_s = 0;
+    int cfg_fsecs = focus_secs_cfg();
     pomo_state_t pstate;
-    int prem = 0, ptotal = FOCUS_SECS, pcomp = 0;
+    int prem = 0, ptotal = cfg_fsecs, pcomp = 0;
     bool pdirty = false;
 
     portENTER_CRITICAL(&s_lock);
@@ -739,6 +812,7 @@ void muse_cyber_desk_tick(void)
         }
         if (left_us <= 0) {
             if (s_pomo_state == POMO_FOCUS) {
+                finished_focus_s = s_pomo_total_s;
                 s_pomo_completed++;
                 s_pomo_state = POMO_BREAK;
                 s_pomo_total_s = BREAK_SECS;
@@ -748,8 +822,8 @@ void muse_cyber_desk_tick(void)
                 fire_focus_done = true;
             } else {
                 s_pomo_state = POMO_IDLE;
-                s_pomo_total_s = FOCUS_SECS;
-                s_pomo_rem_s = FOCUS_SECS;
+                s_pomo_total_s = cfg_fsecs;
+                s_pomo_rem_s = cfg_fsecs;
                 s_pomo_deadline_us = 0;
                 s_pomo_ui_dirty = true;
                 fire_break_done = true;
@@ -770,7 +844,11 @@ void muse_cyber_desk_tick(void)
         ESP_LOGI(TAG, "Pomodoro focus finished! Completed=%d; waking Cyber Cat to remind user", pcomp);
         printf("@pomo event=\"focus_done\" completed=%d\n", pcomp);
         fflush(stdout);
-        muse_vision_speak_request("喵~ 二十五分钟专注完成啦！快站起来伸个懒腰，喝口水休息五分钟吧！", true);
+        char alert_msg[160];
+        int done_mins = finished_focus_s >= 60 ? (finished_focus_s / 60) : muse_settings_pomo_mins();
+        snprintf(alert_msg, sizeof(alert_msg),
+                 "喵~ %d分钟专注完成啦！快站起来伸个懒腰，喝口水休息五分钟吧！", done_mins);
+        muse_vision_speak_request(alert_msg, true);
     } else if (fire_break_done) {
         ESP_LOGI(TAG, "Pomodoro break finished!");
         printf("@pomo event=\"break_done\" completed=%d\n", pcomp);
@@ -883,7 +961,9 @@ void muse_cyber_desk_tick(void)
             lv_obj_set_style_bg_color(s_btn_start, lv_color_hex(0x00F5D4), 0);
             lv_label_set_text(s_btn_start_lbl, "继续");
         } else {
-            lv_label_set_text(s_pomo_title_lbl, "番茄专注 · 25分钟");
+            char hdr_buf[48];
+            snprintf(hdr_buf, sizeof(hdr_buf), "番茄专注·%d分(点时间改)", muse_settings_pomo_mins());
+            lv_label_set_text(s_pomo_title_lbl, hdr_buf);
             lv_obj_set_style_text_color(s_pomo_title_lbl, lv_color_hex(0x5CE1E6), 0);
             lv_obj_set_style_border_color(s_pomo_card, lv_color_hex(0x264068), 0);
             lv_obj_set_style_bg_color(s_pomo_bar, lv_color_hex(0x00F5D4), LV_PART_INDICATOR);

@@ -29,6 +29,8 @@ bool muse_cyber_desk_keep_awake(void);
 void muse_cyber_desk_pomo_start(void);
 void muse_cyber_desk_pomo_pause_toggle(void);
 void muse_cyber_desk_pomo_reset(void);
+void muse_cyber_desk_pomo_set_minutes(int mins);
+void muse_cyber_desk_pomo_cycle_preset(void);
 void muse_cyber_desk_pomo_demo_seconds(int seconds);
 void muse_cyber_desk_refresh_weather(void);
 void muse_cyber_desk_status_json(char *out, size_t cap);

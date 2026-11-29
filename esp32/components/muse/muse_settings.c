@@ -86,6 +86,8 @@ static atomic_int s_ui_lang;
 static atomic_bool s_ui_lang_loaded;
 static atomic_int s_avatar_skin;
 static atomic_bool s_avatar_skin_loaded;
+static atomic_int s_pomo_mins;
+static atomic_bool s_pomo_mins_loaded;
 
 #define LOCKED(body) do { xSemaphoreTake(s_lock, portMAX_DELAY); body; xSemaphoreGive(s_lock); } while (0)
 
@@ -592,4 +594,26 @@ void muse_settings_set_avatar_skin(int skin)
     atomic_store(&s_avatar_skin, skin);
     atomic_store(&s_avatar_skin_loaded, true);
     save_u8("av_skin", (uint8_t)skin);
+}
+
+int muse_settings_pomo_mins(void)
+{
+    if (!atomic_load(&s_pomo_mins_loaded)) {
+        uint8_t b = 25;
+        if (s_nvs && nvs_get_u8(s_nvs, "pomo_min", &b) == ESP_OK && b >= 1 && b <= 180) {
+            atomic_store(&s_pomo_mins, (int)b);
+        } else {
+            atomic_store(&s_pomo_mins, 25);
+        }
+        atomic_store(&s_pomo_mins_loaded, true);
+    }
+    return atomic_load(&s_pomo_mins);
+}
+
+void muse_settings_set_pomo_mins(int mins)
+{
+    mins = clampi(mins, 1, 180);
+    atomic_store(&s_pomo_mins, mins);
+    atomic_store(&s_pomo_mins_loaded, true);
+    save_u8("pomo_min", (uint8_t)mins);
 }

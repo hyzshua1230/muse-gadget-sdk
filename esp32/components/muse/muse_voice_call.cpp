@@ -293,6 +293,31 @@ static void reset_user_heard(void)
     s_cam_cmd_fired = false;
 }
 
+static int parse_spoken_minutes(const char *s)
+{
+    for (const char *p = s; *p; ++p) {
+        if (*p >= '0' && *p <= '9') {
+            int v = atoi(p);
+            if (v >= 1 && v <= 180) return v;
+        }
+    }
+    struct { const char *kw; int mins; } static const CN_NUMS[] = {
+        { "两个小时", 120 }, { "两小时", 120 }, { "一个半小时", 90 },
+        { "一小时", 60 }, { "一个小时", 60 }, { "半小时", 30 }, { "半个小时", 30 },
+        { "九十", 90 }, { "六十", 60 }, { "五十", 50 },
+        { "四十五", 45 }, { "四十", 40 }, { "三十五", 35 },
+        { "三十", 30 }, { "二十五", 25 }, { "二十", 20 },
+        { "十五", 15 }, { "十分钟", 10 }, { "十分鐘", 10 },
+        { "五分钟", 5 }, { "五分鐘", 5 }, { "一分钟", 1 }, { "一分鐘", 1 },
+    };
+    for (size_t i = 0; i < sizeof(CN_NUMS) / sizeof(CN_NUMS[0]); i++) {
+        if (strstr(s, CN_NUMS[i].kw)) {
+            return CN_NUMS[i].mins;
+        }
+    }
+    return 0;
+}
+
 static bool is_vision_look_cmd(const char *clean)
 {
     return strstr(clean, "看一眼") || strstr(clean, "看一下") ||
@@ -340,13 +365,34 @@ static void check_camera_voice_cmd(const char *heard, bool sentence_complete)
         muse_settings_set_avatar_skin(0);
         return;
     }
-    if (strstr(clean, "番茄钟") || strstr(clean, "番茄鐘") || strstr(clean, "专注模式") || strstr(clean, "專注模式")) {
+    if (strstr(clean, "番茄钟") || strstr(clean, "番茄鐘") ||
+        strstr(clean, "番茄时钟") || strstr(clean, "番茄時鐘") ||
+        strstr(clean, "专注模式") || strstr(clean, "專注模式") ||
+        ((strstr(clean, "专注") || strstr(clean, "專注")) && (strstr(clean, "分钟") || strstr(clean, "分鐘") || strstr(clean, "小时")))) {
+        if (!sentence_complete) {
+            return; /* Wait for full sentence so duration numbers aren't cut off */
+        }
         s_cam_cmd_fired = true;
-        if (strstr(clean, "停") || strstr(clean, "关") || strstr(clean, "關") || strstr(clean, "重置")) {
+        int mins = parse_spoken_minutes(clean);
+        bool want_stop = strstr(clean, "停") || strstr(clean, "关") || strstr(clean, "關") || strstr(clean, "重置");
+        bool only_set = (strstr(clean, "设") || strstr(clean, "設") || strstr(clean, "改") || strstr(clean, "调") || strstr(clean, "調")) &&
+                        !(strstr(clean, "开始") || strstr(clean, "開始") || strstr(clean, "启动") || strstr(clean, "啟動"));
+        if (want_stop) {
             ESP_LOGI(TAG, "voice cmd: reset pomodoro (%s)", clean);
             muse_cyber_desk_pomo_reset();
+        } else if (mins > 0 && only_set) {
+            ESP_LOGI(TAG, "voice cmd: set pomodoro default=%d min (%s)", mins, clean);
+            s_flush_req.fetch_add(1);
+            muse_cyber_desk_pomo_set_minutes(mins);
+            muse_ui_request_page(1);
+            muse_voice_call_end();
         } else {
-            ESP_LOGI(TAG, "voice cmd: start pomodoro + show desk (%s)", clean);
+            if (mins > 0) {
+                muse_cyber_desk_pomo_set_minutes(mins);
+            }
+            ESP_LOGI(TAG, "voice cmd: start pomodoro (%d min) + show desk (%s)",
+                     muse_settings_pomo_mins(), clean);
+            s_flush_req.fetch_add(1);
             muse_cyber_desk_pomo_start();
             muse_ui_request_page(1);
             muse_voice_call_end();
