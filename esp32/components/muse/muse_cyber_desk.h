@@ -28,6 +28,7 @@ bool muse_cyber_desk_keep_awake(void);
 /* Pomodoro & weather controls (callable from UI, voice commands, or serial console). */
 void muse_cyber_desk_pomo_start(void);
 void muse_cyber_desk_pomo_pause_toggle(void);
+void muse_cyber_desk_pomo_set_paused(bool paused);
 void muse_cyber_desk_pomo_reset(void);
 void muse_cyber_desk_pomo_set_minutes(int mins);
 void muse_cyber_desk_pomo_cycle_preset(void);

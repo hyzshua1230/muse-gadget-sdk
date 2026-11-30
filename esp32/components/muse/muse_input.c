@@ -1092,9 +1092,9 @@ static bool console_command(char *line, bool whole)
         fflush(stdout);
         return true;
     }
-    if (!strcmp(line, "pomo=pause")) {
-        muse_cyber_desk_pomo_pause_toggle();
-        printf("@pomo cmd=\"pause\"\n");
+    if (!strcmp(line, "pomo=pause") || !strcmp(line, "pomo=resume")) {
+        muse_cyber_desk_pomo_set_paused(!strcmp(line, "pomo=pause"));
+        printf("@pomo cmd=\"%s\"\n", line + 5);
         fflush(stdout);
         return true;
     }
@@ -1125,7 +1125,7 @@ static bool console_command(char *line, bool whole)
         return true;
     }
     if (!strcmp(line, "desk") || !strcmp(line, "desk.status")) {
-        char jbuf[256];
+        char jbuf[320];
         muse_cyber_desk_status_json(jbuf, sizeof(jbuf));
         printf("@desk %s\n", jbuf);
         fflush(stdout);

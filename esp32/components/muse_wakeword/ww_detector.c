@@ -26,12 +26,12 @@ float ww_detector_cutoff(ww_sensitivity_t sensitivity)
 #if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3
     switch (sensitivity) {
     case WW_SENSITIVITY_LOW:
-        return 0.06f;
+        return 0.10f;
     case WW_SENSITIVITY_HIGH:
         return 0.018f;
     case WW_SENSITIVITY_DEFAULT:
     default:
-        return 0.025f;
+        return 0.05f;
     }
 #else
     switch (sensitivity) {
@@ -76,14 +76,24 @@ bool ww_detector_push(ww_detector_t *detector, float probability)
         detector->count++;
     }
     float mean = 0.0f;
+#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3
+    int supported = 0;
+#endif
     for (int i = 0; i < detector->count; i++) {
         mean += detector->probs[i];
+#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3
+        if (detector->probs[i] > detector->cutoff) supported++;
+#endif
     }
     mean = detector->count == WW_DETECTOR_WINDOW ? mean / WW_DETECTOR_WINDOW : 0.0f;
     if (detector->refractory > 0) {
         detector->refractory -= WW_DETECTOR_STRIDE;
         return false;
     }
+#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3
+    /* 电视和旁话中的单帧尖峰也能拉高均值，至少需要两次推理支持。 */
+    if (supported < 2) return false;
+#endif
     if (mean > detector->cutoff) {
         detector->refractory = WW_DETECTOR_REFRACTORY_FRAMES;
         detector->count = 0;

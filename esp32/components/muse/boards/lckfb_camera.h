@@ -36,6 +36,12 @@ bool lckfb_camera_preview_active(void);
 void lckfb_camera_preview_start(void);
 void lckfb_camera_preview_stop(void);
 void lckfb_camera_preview_toggle(void);
+enum { LCKFB_COLOR_NONE, LCKFB_COLOR_RED, LCKFB_COLOR_GREEN, LCKFB_COLOR_BLUE,
+       LCKFB_COLOR_RETRY };
+bool lckfb_camera_color_start(int target);
+int lckfb_camera_color_target(void);
+bool lckfb_camera_color_sample(void);
+int lckfb_camera_color_result(void);
 /* Defer preview start until the active voice call releases TLS/audio RAM. */
 void lckfb_camera_preview_request_after_call(void);
 bool lckfb_camera_preview_pending(void);

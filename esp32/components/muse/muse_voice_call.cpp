@@ -283,72 +283,195 @@ static void emit_caption(muse_voice_call_ev_t type, muse_vc_span_t raw)
 
 #if CONFIG_MUSE_LCKFB_CAMERA
 static char s_user_heard[256];
-static size_t s_user_heard_len;
+static char s_heard_item[MUSE_VC_TURN_ID_MAX];
+static bool s_heard_accepted;
+static bool s_heard_final;
+static bool s_preview_close_only;
 static bool s_cam_cmd_fired;
 
 static void reset_user_heard(void)
 {
     s_user_heard[0] = '\0';
-    s_user_heard_len = 0;
-    s_cam_cmd_fired = false;
+    s_heard_item[0] = '\0';
+    s_heard_accepted = false;
+    s_heard_final = false;
+    s_preview_close_only = false;
+    s_cam_cmd_fired = true;
 }
 
+static bool consume(const char *&p, const char *word)
+{
+    size_t n = strlen(word);
+    if (strncmp(p, word, n)) return false;
+    p += n;
+    return true;
+}
+
+static int spoken_number(const char *&p)
+{
+    if (*p >= '0' && *p <= '9') {
+        int value = 0;
+        do {
+            if (value <= 180) value = value * 10 + (*p - '0');
+            ++p;
+        } while (*p >= '0' && *p <= '9');
+        return value;
+    }
+    static const char *const digits[] = {"零", "一", "二", "三", "四", "五", "六", "七", "八", "九"};
+    const char *start = p;
+    int total = 0, digit = 0;
+    for (;;) {
+        if (consume(p, "百")) total += (digit ? digit : 1) * 100;
+        else if (consume(p, "十")) total += (digit ? digit : 1) * 10;
+        else if (consume(p, "两") || consume(p, "兩")) { digit = 2; continue; }
+        else {
+            int i = 0;
+            while (i < 10 && !consume(p, digits[i])) ++i;
+            if (i == 10) break;
+            digit = i;
+            continue;
+        }
+        digit = 0;
+    }
+    return p == start ? -1 : total + digit;
+}
+
+/* 0 表示没有指定时长，-1 表示指定的时长无效。 */
 static int parse_spoken_minutes(const char *s)
 {
-    for (const char *p = s; *p; ++p) {
-        if (*p >= '0' && *p <= '9') {
-            int v = atoi(p);
-            if (v >= 1 && v <= 180) return v;
+    int total = 0;
+    bool found = false;
+    for (const char *p = s; *p;) {
+        if (*p == '-' || !strncmp(p, "负", 3) || !strncmp(p, "負", 3)) return -1;
+        int value = spoken_number(p);
+        if (value >= 0) {
+            if (!consume(p, "个")) consume(p, "個");
         }
-    }
-    struct { const char *kw; int mins; } static const CN_NUMS[] = {
-        { "两个小时", 120 }, { "两小时", 120 }, { "一个半小时", 90 },
-        { "一小时", 60 }, { "一个小时", 60 }, { "半小时", 30 }, { "半个小时", 30 },
-        { "九十", 90 }, { "六十", 60 }, { "五十", 50 },
-        { "四十五", 45 }, { "四十", 40 }, { "三十五", 35 },
-        { "三十", 30 }, { "二十五", 25 }, { "二十", 20 },
-        { "十五", 15 }, { "十分钟", 10 }, { "十分鐘", 10 },
-        { "五分钟", 5 }, { "五分鐘", 5 }, { "一分钟", 1 }, { "一分鐘", 1 },
-    };
-    for (size_t i = 0; i < sizeof(CN_NUMS) / sizeof(CN_NUMS[0]); i++) {
-        if (strstr(s, CN_NUMS[i].kw)) {
-            return CN_NUMS[i].mins;
+        bool half = consume(p, "半");
+        if (half && !consume(p, "个")) consume(p, "個");
+        if (value < 0 && !half) { ++p; continue; }
+        if (value > 180) return -1;
+        if (consume(p, "小时") || consume(p, "小時") || consume(p, "钟头") || consume(p, "鐘頭")) {
+            total += (value < 0 ? 0 : value) * 60 + (half ? 30 : 0);
+        } else if (!half && (consume(p, "分钟") || consume(p, "分鐘") || consume(p, "分"))) {
+            total += value;
+        } else if (!half && !*p && !found) {
+            total = value;
+        } else {
+            if (half || *p == '.' || !strncmp(p, "点", 3) || !strncmp(p, "點", 3) ||
+                !strncmp(p, "千", 3) || !strncmp(p, "万", 3) || !strncmp(p, "萬", 3)) return -1;
+            continue;
         }
+        found = true;
     }
-    return 0;
+    if (!found) return 0;
+    return total >= 1 && total <= 180 ? total : -1;
 }
 
 static bool is_vision_look_cmd(const char *clean)
 {
-    return strstr(clean, "看一眼") || strstr(clean, "看一下") ||
-           strstr(clean, "看下") || strstr(clean, "看看") ||
-           strstr(clean, "瞧一眼") || strstr(clean, "瞧瞧") ||
-           strstr(clean, "瞅一眼") || strstr(clean, "瞅瞅") ||
-           strstr(clean, "面前") || strstr(clean, "眼前") ||
-           strstr(clean, "手里") || strstr(clean, "手裡") ||
-           strstr(clean, "手上") || strstr(clean, "桌上") ||
-           strstr(clean, "桌子上") || strstr(clean, "这是什么") ||
-           strstr(clean, "這是什麼") || strstr(clean, "這是什么") ||
-           strstr(clean, "拍张照") || strstr(clean, "拍張照") ||
-           strstr(clean, "拍照看") || strstr(clean, "拍照识") ||
-           strstr(clean, "帮我认") || strstr(clean, "幫我認") ||
-           strstr(clean, "识别一下") || strstr(clean, "識別一下");
+    static const char *const prefixes[] = {"请", "請", "帮我", "幫我"};
+    for (const char *prefix : prefixes) {
+        if (!strncmp(clean, prefix, strlen(prefix))) clean += strlen(prefix);
+    }
+    static const char *const actions[] = {
+        "拍张照", "拍張照", "拍一张照", "拍一張照", "拍照看看", "拍照识别", "拍照識別",
+        "拍照读字", "拍照讀字", "拍照翻译", "拍照翻譯",
+        "用摄像头看看", "用攝像頭看看", "用相机看看", "用相機看看",
+        "看一眼", "看一下这是什么", "看一下這是什麼", "看看这是什么", "看看這是什麼",
+        "读一下眼前的字", "讀一下眼前的字", "读一下上面的字", "讀一下上面的字",
+        "翻译眼前的文字", "翻譯眼前的文字", "翻译上面的文字", "翻譯上面的文字",
+    };
+    if (!strcmp(clean, "拍照") || !strcmp(clean, "拍照。") || !strcmp(clean, "拍照！")) return true;
+    for (const char *action : actions) {
+        if (!strncmp(clean, action, strlen(action))) return true;
+    }
+    return false;
 }
 
-static void check_camera_voice_cmd(const char *heard, bool sentence_complete)
+/* 精确的本地预览口令无需云端创建回复，也不会拍照或上传。 */
+static bool handle_camera_preview_command(const char *p, bool close_only = false)
+{
+    if (!consume(p, "请")) consume(p, "請");
+    if (!consume(p, "帮我")) consume(p, "幫我");
+    bool object_first = consume(p, "把");
+    bool open = !object_first && (consume(p, "打开") || consume(p, "打開") ||
+                consume(p, "开启") || consume(p, "開啟") ||
+                consume(p, "open") || consume(p, "Open"));
+    if (open && close_only) return false;
+    if (!object_first && !open && !(consume(p, "关闭") || consume(p, "關閉") ||
+                   consume(p, "关掉") || consume(p, "關掉") || consume(p, "退出") ||
+                   consume(p, "关一下") || consume(p, "關一下") ||
+                   consume(p, "close") || consume(p, "Close") || consume(p, "stop"))) return false;
+    if (!object_first) consume(p, "一下");
+    if (consume(p, "摄像头") || consume(p, "攝像頭") || consume(p, "相机") ||
+        consume(p, "相機") || consume(p, "摄像机") || consume(p, "攝像機") ||
+        consume(p, "camera") || consume(p, "Camera")) {
+        if (!consume(p, "预览")) consume(p, "預覽");
+    } else if (!consume(p, "预览") && !consume(p, "預覽")) {
+        return false;
+    }
+    if (object_first && !(consume(p, "关掉") || consume(p, "關掉") ||
+                         consume(p, "关闭") || consume(p, "關閉") ||
+                         consume(p, "关上") || consume(p, "關上"))) return false;
+    consume(p, "吧");
+    if (*p && strcmp(p, "。") && strcmp(p, "！") && strcmp(p, "？") &&
+        strcmp(p, ".") && strcmp(p, "!") && strcmp(p, "?")) return false;
+
+    s_cam_cmd_fired = true;
+    s_flush_req.fetch_add(1);
+    ESP_LOGI(TAG, "voice cmd: %s camera preview", open ? "open" : "close");
+    if (open) {
+        lckfb_camera_preview_request_after_call();
+        muse_voice_call_end();
+    } else {
+        lckfb_camera_preview_stop();
+        muse_voice_call_end();
+    }
+    return true;
+}
+
+static void clean_local_command(const char *heard, char clean[256])
+{
+    size_t j = 0;
+    for (size_t i = 0; heard[i] && j < 255; i++) {
+        if (heard[i] != ' ' && heard[i] != '\t') clean[j++] = heard[i];
+    }
+    clean[j] = '\0';
+}
+
+static bool pomo_pause_command(const char *p, bool &paused)
+{
+    consume(p, "请") || consume(p, "請");
+    consume(p, "帮我") || consume(p, "幫我");
+    if (consume(p, "暂停") || consume(p, "暫停")) paused = true;
+    else if (consume(p, "继续") || consume(p, "繼續") || consume(p, "恢复") || consume(p, "恢復")) paused = false;
+    else return false;
+    if (!(consume(p, "番茄钟") || consume(p, "番茄鐘") || consume(p, "番茄时钟") ||
+          consume(p, "番茄時鐘") || consume(p, "专注") || consume(p, "專注"))) return false;
+    consume(p, "模式");
+    consume(p, "吧");
+    return !*p || !strcmp(p, "。") || !strcmp(p, "！") || !strcmp(p, ".") || !strcmp(p, "!");
+}
+
+static void check_camera_voice_cmd(const char *heard)
 {
     if (!heard || !heard[0] || s_cam_cmd_fired) {
         return;
     }
     /* Strip ASCII spaces so spaced ASR tokens still match cleanly. */
     char clean[256];
-    size_t j = 0;
-    for (size_t i = 0; heard[i] && j < sizeof(clean) - 1; i++) {
-        if (heard[i] != ' ' && heard[i] != '\t') {
-            clean[j++] = heard[i];
-        }
+    clean_local_command(heard, clean);
+
+    bool paused;
+    if (pomo_pause_command(clean, paused)) {
+        s_cam_cmd_fired = true;
+        s_flush_req.fetch_add(1);
+        muse_cyber_desk_pomo_set_paused(paused);
+        muse_ui_request_page(1);
+        muse_voice_call_end();
+        return;
     }
-    clean[j] = '\0';
 
     if (strstr(clean, "小黑猫") || strstr(clean, "小黑貓") ||
         strstr(clean, "赛博猫") || strstr(clean, "賽博貓")) {
@@ -368,19 +491,24 @@ static void check_camera_voice_cmd(const char *heard, bool sentence_complete)
     if (strstr(clean, "番茄钟") || strstr(clean, "番茄鐘") ||
         strstr(clean, "番茄时钟") || strstr(clean, "番茄時鐘") ||
         strstr(clean, "专注模式") || strstr(clean, "專注模式") ||
-        ((strstr(clean, "专注") || strstr(clean, "專注")) && (strstr(clean, "分钟") || strstr(clean, "分鐘") || strstr(clean, "小时")))) {
-        if (!sentence_complete) {
-            return; /* Wait for full sentence so duration numbers aren't cut off */
-        }
-        s_cam_cmd_fired = true;
+        ((strstr(clean, "专注") || strstr(clean, "專注")) && (strstr(clean, "分钟") || strstr(clean, "分鐘") ||
+                                                          strstr(clean, "小时") || strstr(clean, "小時")))) {
         int mins = parse_spoken_minutes(clean);
-        bool want_stop = strstr(clean, "停") || strstr(clean, "关") || strstr(clean, "關") || strstr(clean, "重置");
-        bool only_set = (strstr(clean, "设") || strstr(clean, "設") || strstr(clean, "改") || strstr(clean, "调") || strstr(clean, "調")) &&
-                        !(strstr(clean, "开始") || strstr(clean, "開始") || strstr(clean, "启动") || strstr(clean, "啟動"));
+        if (strstr(clean, "暂停") || strstr(clean, "暫停")) return;
+        bool want_stop = strstr(clean, "停止") || strstr(clean, "停掉") || strstr(clean, "停用") ||
+                         strstr(clean, "关") || strstr(clean, "關") || strstr(clean, "重置");
+        bool want_start = strstr(clean, "开始") || strstr(clean, "開始") ||
+                          strstr(clean, "启动") || strstr(clean, "啟動");
+        bool only_set = !want_start && (strstr(clean, "设") || strstr(clean, "設") ||
+                        strstr(clean, "改") || strstr(clean, "调") || strstr(clean, "調"));
+        if (!want_stop && !want_start && !only_set && mins <= 0) return;
+        s_cam_cmd_fired = true;
         if (want_stop) {
             ESP_LOGI(TAG, "voice cmd: reset pomodoro (%s)", clean);
             muse_cyber_desk_pomo_reset();
-        } else if (mins > 0 && only_set) {
+        } else if (mins < 0 || (only_set && mins == 0)) {
+            return;
+        } else if (only_set) {
             ESP_LOGI(TAG, "voice cmd: set pomodoro default=%d min (%s)", mins, clean);
             s_flush_req.fetch_add(1);
             muse_cyber_desk_pomo_set_minutes(mins);
@@ -410,38 +538,93 @@ static void check_camera_voice_cmd(const char *heard, bool sentence_complete)
 
     bool has_preview_word = strstr(clean, "预览") || strstr(clean, "預覽");
     if (!has_preview_word && is_vision_look_cmd(clean)) {
-        if (!sentence_complete) {
-            /* Wait for speech completion so we capture the user's full question! */
-            return;
-        }
         s_cam_cmd_fired = true;
-        ESP_LOGI(TAG, "voice cmd: hands-free Look & Answer (%s)", clean);
+        ESP_LOGI(TAG, "voice cmd: hands-free Look & Answer");
         s_flush_req.fetch_add(1);
         muse_vision_look_request(heard);
         muse_voice_call_end();
         return;
     }
 
-    bool want_close = strstr(clean, "关闭") || strstr(clean, "關閉") ||
-                      strstr(clean, "关掉") || strstr(clean, "關掉") ||
-                      strstr(clean, "退出") || strstr(clean, "close") ||
-                      strstr(clean, "stop");
-    bool has_cam = strstr(clean, "摄像头") || strstr(clean, "攝像頭") ||
-                   strstr(clean, "摄像") || strstr(clean, "攝像") ||
-                   strstr(clean, "相机") || strstr(clean, "相機") ||
-                   has_preview_word ||
-                   strstr(clean, "camera") || strstr(clean, "Camera");
-    if (!has_cam) {
+}
+
+/* 先等服务端接受这一轮发言，再执行本地指令。旁话也会收到转写。 */
+static void handle_local_command_event(const muse_vc_event_t &ev)
+{
+    if (ev.kind == MUSE_VC_EV_SPEECH_STARTED) {
+        reset_user_heard();
+        s_cam_cmd_fired = false;
+        strlcpy(s_heard_item, s_call.speaking_item, sizeof(s_heard_item));
         return;
     }
-    s_cam_cmd_fired = true;
-    if (want_close) {
-        ESP_LOGI(TAG, "voice cmd: close camera preview (%s)", clean);
-        lckfb_camera_preview_stop();
-    } else {
-        ESP_LOGI(TAG, "voice cmd: open camera preview (%s)", clean);
-        lckfb_camera_preview_request_after_call();
-        muse_voice_call_end();
+    if (s_cam_cmd_fired) return;
+    if (ev.item_id.p) {
+        char item[MUSE_VC_TURN_ID_MAX];
+        if (!muse_vc_read_id(ev.item_id, item, sizeof(item))) return;
+        if (s_heard_item[0] && strcmp(s_heard_item, item)) return;
+        if (!s_heard_item[0]) strlcpy(s_heard_item, item, sizeof(s_heard_item));
+    }
+    if (s_preview_close_only && ev.kind != MUSE_VC_EV_USER_TEXT &&
+        ev.kind != MUSE_VC_EV_USER_DELTA) return;
+
+    switch (ev.kind) {
+    case MUSE_VC_EV_INPUT_SUPPRESSED:
+        {
+            char clean[256];
+            clean_local_command(s_user_heard, clean);
+            bool preview = lckfb_camera_preview_active();
+            if (handle_camera_preview_command(clean, preview)) return;
+            if (preview && s_heard_item[0]) {
+                s_preview_close_only = true;
+                ESP_LOGI(TAG, "preview close: waiting for final transcript of suppressed turn");
+                return;
+            }
+        }
+        reset_user_heard();
+        return;
+    case MUSE_VC_EV_USER_TEXT:
+        s_heard_final = muse_vc_json_unescape(ev.text, s_user_heard, sizeof(s_user_heard));
+        if (lckfb_camera_preview_active()) {
+            ESP_LOGI(TAG, "preview transcript: valid=%d bytes=%u close_only=%d",
+                     s_heard_final, (unsigned)strlen(s_user_heard), s_preview_close_only);
+        }
+        if (s_preview_close_only) {
+            char clean[256];
+            clean_local_command(s_user_heard, clean);
+            bool closed = s_heard_final && lckfb_camera_preview_active() &&
+                          handle_camera_preview_command(clean, true);
+            ESP_LOGI(TAG, "preview close: late transcript matched=%d", closed);
+            reset_user_heard();
+            return;
+        }
+        break;
+    case MUSE_VC_EV_USER_DELTA: {
+        if (s_heard_final) return;
+        size_t used = strlen(s_user_heard);
+        muse_vc_json_unescape(ev.text, s_user_heard + used, sizeof(s_user_heard) - used);
+        return;
+    }
+    case MUSE_VC_EV_TURN_STARTED:
+        s_heard_accepted = s_heard_item[0] && !strcmp(s_call.reply_item, s_heard_item);
+        break;
+    case MUSE_VC_EV_RESPONSE_CREATED:
+        break;
+    default:
+        return;
+    }
+    bool reply_matches = s_heard_accepted && s_call.reply_response[0] &&
+                         !strcmp(s_call.reply_item, s_heard_item) &&
+                         !strcmp(s_call.reply_response, s_call.open_response);
+    bool transcript_ended = s_heard_final || reply_matches ||
+                            (ev.kind == MUSE_VC_EV_RESPONSE_CREATED && !s_call.speaking);
+    if (transcript_ended) {
+        char clean[256];
+        clean_local_command(s_user_heard, clean);
+        if (handle_camera_preview_command(clean)) return;
+    }
+    /* 只有增量转写的服务端，用本轮已关联的回复作为末尾标记。 */
+    if (s_heard_accepted && (s_heard_final || reply_matches)) {
+        check_camera_voice_cmd(s_user_heard);
     }
 }
 #endif
@@ -917,6 +1100,13 @@ static void publish(void)
             st |= ST_SENDING;
         }
     }
+#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3
+    /* 免提欠载只统计本次回复已有可听音频且仍在播放的窗口。 */
+    if (!s_ptt && s_call.state == MUSE_VC_LIVE && !s_call.speaking &&
+        s_call.open_response[0] && s_stat_rx_last_us > 0) {
+        st |= ST_REPLY_OPEN;
+    }
+#endif
     /* Muse has a caller turn open. Hands-free, only once its first reply is
      * done and while the server doesn't hear the caller; push-to-talk gates
      * those on the voice task (holding, awaiting). */
@@ -1051,15 +1241,9 @@ static void on_line(void *ctx, const char *line, size_t len)
     bool captions = !s_ptt || muse_vc_reply_gate_captions(s_gate);
     switch (ev.kind) {
     case MUSE_VC_EV_SPEECH_STARTED:
-#if CONFIG_MUSE_LCKFB_CAMERA
-        reset_user_heard();
-#endif
         s_stat_rx_last_us = 0;
         break;
     case MUSE_VC_EV_RESPONSE_CREATED:
-#if CONFIG_MUSE_LCKFB_CAMERA
-        check_camera_voice_cmd(s_user_heard, true);
-#endif
         s_reply[0] = '\0';
         s_stat_rx_last_us = 0;
         break;
@@ -1073,46 +1257,14 @@ static void on_line(void *ctx, const char *line, size_t len)
             emit_caption(MUSE_VOICE_CALL_EV_REPLY, ev.text);
         }
         break;
-    case MUSE_VC_EV_USER_DELTA:
-#if CONFIG_MUSE_LCKFB_CAMERA
-        {
-            char piece[128];
-            if (muse_vc_json_unescape(ev.text, piece, sizeof(piece))) {
-                size_t n = strlen(piece);
-                size_t avail = sizeof(s_user_heard) - 1 - s_user_heard_len;
-                if (n > avail) n = avail;
-                if (n) {
-                    memcpy(s_user_heard + s_user_heard_len, piece, n);
-                    s_user_heard_len += n;
-                    s_user_heard[s_user_heard_len] = '\0';
-                }
-                ESP_LOGI(TAG, "user_delta: %s", s_user_heard);
-                check_camera_voice_cmd(s_user_heard, false);
-            }
-        }
-#endif
-        break;
     case MUSE_VC_EV_USER_TEXT:
-#if CONFIG_MUSE_LCKFB_CAMERA
-        {
-            char heard[256];
-            if (muse_vc_json_unescape(ev.text, heard, sizeof(heard))) {
-                ESP_LOGI(TAG, "user_text: %s", heard);
-                check_camera_voice_cmd(heard, true);
-            }
-        }
-#endif
         if (before) {
             emit_caption(MUSE_VOICE_CALL_EV_HEARD, ev.text);
         }
         break;
     case MUSE_VC_EV_INPUT_SUPPRESSED:
-#if CONFIG_MUSE_LCKFB_CAMERA
-        check_camera_voice_cmd(s_user_heard, true);
-#endif
         if (before) {
             ESP_LOGI(TAG, "input suppressed (side speech)");
-            emit(MUSE_VOICE_CALL_EV_SUPPRESSED, nullptr);
         }
         break;
     case MUSE_VC_EV_RESPONSE_DONE: {
@@ -1146,6 +1298,18 @@ static void on_line(void *ctx, const char *line, size_t len)
         break;
     }
     take(muse_vc_call_event(&s_call, &ev, now));
+#if CONFIG_MUSE_LCKFB_CAMERA
+    /* Muse may interpret “关闭摄像头” as a session stop without emitting ASR text. */
+    if (before && ev.kind == MUSE_VC_EV_STOP && s_call.reason == MUSE_VC_END_STOP &&
+        lckfb_camera_preview_active() && !lckfb_camera_color_target()) {
+        lckfb_camera_preview_stop();
+        ESP_LOGI(TAG, "voice cmd: close camera preview (session stop)");
+    }
+    if (before && s_call.state == MUSE_VC_LIVE) handle_local_command_event(ev);
+#endif
+    if (before && ev.kind == MUSE_VC_EV_INPUT_SUPPRESSED && !end_requested()) {
+        emit(MUSE_VOICE_CALL_EV_SUPPRESSED, nullptr);
+    }
     /* The lifecycle validates first (a turn with a bad or conflicting
      * identity fails the call): the gate only hears what it accepted. */
     if (s_ptt && before && s_call.state == MUSE_VC_LIVE) {
@@ -1315,6 +1479,10 @@ static bool begin_call(uint32_t gen)
     }
     int64_t now = now_us();
     muse_vc_call_begin(&s_call, id, now);
+#if CONFIG_MUSE_LCKFB_CAMERA
+    reset_user_heard();
+    s_cam_cmd_fired = false;
+#endif
     muse_vc_lines_init(&s_lines, s_line_buf, MUSE_VC_LINE_MAX);
     muse_vc_resampler_init(&s_down, MUSE_VC_WIRE_RATE, MUSE_VC_MIC_RATE);
     muse_vc_uplink_init(&s_up);

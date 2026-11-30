@@ -255,6 +255,9 @@ static lv_obj_t *s_talk_hint_lbl, *s_end_hint_lbl;
 static lv_obj_t *s_image;   /* display.draw_url, over the face */
 #if CONFIG_MUSE_WATCHER_CAMERA || CONFIG_MUSE_LCKFB_CAMERA
 static lv_obj_t *s_camera_hint;
+#if CONFIG_MUSE_LCKFB_CAMERA
+static lv_obj_t *s_camera_hint_text;
+#endif
 #endif
 static lv_image_dsc_t s_image_dsc;  /* its data is set once the image is shown */
 /* The download writes the pixels without the display lock, so a big JPEG isn't
@@ -1858,7 +1861,7 @@ static void on_camera_hint_clicked(lv_event_t *e)
 #if CONFIG_MUSE_WATCHER_CAMERA
     if (watcher_camera_preview_active()) watcher_camera_preview_toggle();
 #elif CONFIG_MUSE_LCKFB_CAMERA
-    if (lckfb_camera_preview_active()) lckfb_camera_preview_stop();
+    if (!lckfb_camera_color_sample() && lckfb_camera_preview_active()) lckfb_camera_preview_stop();
 #endif
 }
 #endif
@@ -1977,7 +1980,24 @@ static void build_overlays(void)
     lv_obj_add_flag(s_camera_hint, LV_OBJ_FLAG_HIDDEN);
     lv_obj_t *hint_text = lv_label_create(s_camera_hint);
 #if CONFIG_MUSE_LCKFB_CAMERA
+    s_camera_hint_text = hint_text;
+    lv_obj_set_width(s_camera_hint, s_w - 24);
+    lv_obj_set_height(s_camera_hint, LV_SIZE_CONTENT);
+    lv_obj_set_style_min_height(s_camera_hint, 42, 0);
+    lv_obj_set_style_pad_hor(s_camera_hint, 12, 0);
+    lv_obj_set_style_pad_ver(s_camera_hint, 8, 0);
+    lv_obj_remove_flag(s_camera_hint, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_width(hint_text, LV_PCT(100));
+    lv_label_set_long_mode(hint_text, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_align(hint_text, LV_TEXT_ALIGN_CENTER, 0);
+#if CONFIG_MUSE_CJK_FONT
+    static lv_font_t camera_hint_font;
+    camera_hint_font = CJK_FONT;
+    camera_hint_font.fallback = &lv_font_montserrat_16;
+    lv_obj_set_style_text_font(hint_text, &camera_hint_font, 0);
+#else
     lv_obj_set_style_text_font(hint_text, caption_font(), 0);
+#endif
     lv_label_set_text(hint_text, muse_lang_menu("Tap screen to exit preview"));
 #else
     lv_label_set_text(hint_text, "TAP TO TAKE PHOTO");
@@ -3143,6 +3163,18 @@ void muse_ui_camera_hint(bool visible)
 {
     if (!s_ready || !s_camera_hint) return;
     muse_board->display_lock(-1);
+#if CONFIG_MUSE_LCKFB_CAMERA
+    if (visible) {
+        const char *label = muse_lang_menu("Tap screen to exit preview");
+        switch (lckfb_camera_color_target()) {
+            case LCKFB_COLOR_RED: label = "红色放中央，点此确认"; break;
+            case LCKFB_COLOR_GREEN: label = "绿色放中央，点此确认"; break;
+            case LCKFB_COLOR_BLUE: label = "蓝色放中央，点此确认"; break;
+        }
+        lv_label_set_text(s_camera_hint_text, label);
+        lv_obj_move_foreground(s_camera_hint);
+    }
+#endif
     if (visible) lv_obj_remove_flag(s_camera_hint, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(s_camera_hint, LV_OBJ_FLAG_HIDDEN);
     muse_board->display_unlock();

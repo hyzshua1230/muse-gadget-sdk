@@ -1566,6 +1566,18 @@ static bool vision_abort_check(void)
 }
 #endif
 
+#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3 && CONFIG_MUSE_WAKEWORD_ENABLE && CONFIG_MUSE_REALTIME_VOICE
+static void play_call_wake_ack(const int16_t *silence)
+{
+    muse_state_set_caption("我在听，请说...");
+    if (muse_settings_speaker_on() && muse_settings_volume() > 0) {
+        muse_audio_write(k_wake_ack_pcm, k_wake_ack_frames);
+        muse_audio_write(silence, MUSE_AUDIO_CHUNK);
+        vTaskDelay(pdMS_TO_TICKS(120));
+    }
+}
+#endif
+
 static void run_call(bool ptt, size_t waking_chunks, bool play_wake_ack)
 {
     static int16_t out[MUSE_AUDIO_CHUNK];
@@ -1580,6 +1592,15 @@ static void run_call(bool ptt, size_t waking_chunks, bool play_wake_ack)
     int64_t call_start_us = esp_timer_get_time();
     int64_t ack_end_us = 0;
     bool ready_logged = false;
+#if CONFIG_MUSE_LCKFB_CAMERA
+    const bool preview_call = lckfb_camera_preview_active();
+    bool preview_ack_pending = play_wake_ack && preview_call;
+    unsigned preview_mic_chunks = 0;
+    float preview_peak_db = -100.0f;
+    int64_t preview_report_at = call_start_us + 3000000LL;
+#else
+    const bool preview_ack_pending = false;
+#endif
     atomic_store(&s_ptt_call, ptt);
     call_view(MUSE_VOICE_VIEW_CONNECTING);
     muse_input_clear_call_pending(s_press_mark);
@@ -1607,17 +1628,13 @@ static void run_call(bool ptt, size_t waking_chunks, bool play_wake_ack)
         }
     } else muse_voice_call_start();
 #if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3 && CONFIG_MUSE_WAKEWORD_ENABLE && CONFIG_MUSE_REALTIME_VOICE
-    if (play_wake_ack) {
-        muse_state_set_caption("我在听，请说...");
-        if (muse_settings_speaker_on() && muse_settings_volume() > 0) {
-            muse_audio_write(k_wake_ack_pcm, k_wake_ack_frames);
-            muse_audio_write(silence, MUSE_AUDIO_CHUNK);
-            vTaskDelay(pdMS_TO_TICKS(120));
-        }
+    if (play_wake_ack && !preview_ack_pending) {
+        play_call_wake_ack(silence);
         ack_end_us = esp_timer_get_time();
     }
 #else
     (void)play_wake_ack;
+    (void)preview_ack_pending;
 #endif
     while (!ended) {
         call_input(&c);
@@ -1633,6 +1650,16 @@ static void run_call(bool ptt, size_t waking_chunks, bool play_wake_ack)
             switch (ev) {
             case MUSE_VOICE_CALL_EV_READY:
                 c.live = true;
+#if CONFIG_MUSE_LCKFB_CAMERA && CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3 && CONFIG_MUSE_WAKEWORD_ENABLE && CONFIG_MUSE_REALTIME_VOICE
+                if (preview_ack_pending) {
+                    preview_ack_pending = false;
+                    /* 取景时等服务端能接收麦克风，再提示用户开口。 */
+                    play_call_wake_ack(silence);
+                    ack_end_us = esp_timer_get_time();
+                    now = ack_end_us;
+                    captured = false;
+                }
+#endif
                 if (!ready_logged && ack_end_us > 0) {
                     int ack_ms = (int)((ack_end_us - call_start_us) / 1000);
                     int post_ms = now > ack_end_us ? (int)((now - ack_end_us) / 1000) : 0;
@@ -1691,6 +1718,23 @@ static void run_call(bool ptt, size_t waking_chunks, bool play_wake_ack)
             mic = muse_voice_call_audio(s_chunk, MUSE_AUDIO_CHUNK);
             if (!mic) tx_drop++;
         }
+#if CONFIG_MUSE_LCKFB_CAMERA
+        if (preview_call) {
+            if (mic) {
+                preview_mic_chunks++;
+                float db = muse_audio_dbfs(s_chunk, MUSE_AUDIO_CHUNK);
+                if (db > preview_peak_db) preview_peak_db = db;
+            }
+            if (now >= preview_report_at) {
+                ESP_LOGI(TAG, "preview mic: live=%d uploaded_chunks=%u peak_dbfs=%.1f cap_fail=%u tx_drop=%u",
+                         c.live, preview_mic_chunks, (double)preview_peak_db,
+                         (unsigned)cap_fail, (unsigned)tx_drop);
+                preview_report_at = now + 3000000LL;
+                preview_mic_chunks = 0;
+                preview_peak_db = -100.0f;
+            }
+        }
+#endif
         if (ptt && mic) {
             c.awaiting = true;
             if (c.release_until) {
@@ -1721,7 +1765,10 @@ static void run_call(bool ptt, size_t waking_chunks, bool play_wake_ack)
             n = MUSE_AUDIO_CHUNK;
         }
 #endif
-        if (flushed) muse_vc_gate_flush(&c.gate, now);
+        if (flushed) {
+            muse_vc_gate_flush(&c.gate, now);
+            suppressed_cue_pos = SUPPRESSED_CUE_SAMPLES;
+        }
         if (suppressed_cue_pos < SUPPRESSED_CUE_SAMPLES && !c.hung_up && !(ptt && c.held)) {
             /* The realtime stream sends continuous silent frames while idle;
              * only cancel the cue if Muse actually starts speaking audibly. */

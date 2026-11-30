@@ -90,6 +90,7 @@ muse_vc_jkind_t muse_vc_json_get(const char *json, size_t len, const char *path,
 /* Unescapes a raw string span into out (NUL-terminated, truncated at a UTF-8
  * boundary to fit). False on a bad escape. */
 bool muse_vc_json_unescape(muse_vc_span_t raw, char *out, size_t cap);
+bool muse_vc_read_id(muse_vc_span_t raw, char *out, size_t cap);
 /* Writes `s` as a JSON string body (no quotes); returns false if it didn't fit. */
 bool muse_vc_json_escape(const char *s, char *out, size_t cap);
 
@@ -134,7 +135,7 @@ typedef struct {
     muse_vc_span_t status;        /* RESPONSE_DONE: response.status */
     muse_vc_span_t code, etype;   /* ERROR: error.code, error.type */
     muse_vc_span_t call_id, session_id, thread_id;   /* SESSION */
-    muse_vc_span_t item_id;       /* SPEECH_*, INPUT_SUPPRESSED, TURN_STARTED */
+    muse_vc_span_t item_id;       /* SPEECH_*, INPUT_SUPPRESSED, TURN_STARTED, optional on transcripts */
     muse_vc_span_t submission_id; /* TURN_STARTED: submission_message_id */
     muse_vc_span_t response_message_id;              /* TURN_SETTLED */
     /* TURN_SETTLED's async_handoffs_pending as plain digits, absent from VMs

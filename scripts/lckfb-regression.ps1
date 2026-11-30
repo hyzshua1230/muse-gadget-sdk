@@ -40,6 +40,7 @@ if ($Compare -and $Compare.Count -eq 2) {
     [pscustomobject]@{ Metric='Wake infer avg (ms)';    A=$a.summary.wake_infer_avg_ms;    B=$b.summary.wake_infer_avg_ms }
     [pscustomobject]@{ Metric='Post-ack wait avg (ms)'; A=$a.summary.post_ack_wait_avg_ms; B=$b.summary.post_ack_wait_avg_ms }
     [pscustomobject]@{ Metric='Calls count';            A=$a.summary.calls;                B=$b.summary.calls }
+    [pscustomobject]@{ Metric='Calls with end stats';   A=@($a.calls | Where-Object { $null -ne $_.underrun }).Count; B=@($b.calls | Where-Object { $null -ne $_.underrun }).Count }
     [pscustomobject]@{ Metric='Call live avg (ms)';     A=$a.summary.call_live_avg_ms;     B=$b.summary.call_live_avg_ms }
     [pscustomobject]@{ Metric='Total underruns';        A=$a.summary.total_underruns;      B=$b.summary.total_underruns }
     [pscustomobject]@{ Metric='Total dropped audio';    A=$a.summary.total_dropped;        B=$b.summary.total_dropped }
@@ -113,7 +114,7 @@ ser.dtr = False
 ser.rts = False
 ser.open()
 
-wakes, wake_live, calls, loops = [], [], [], []
+wakes, wake_live, calls_by_id, loops = [], [], {}, []
 t0 = time.time()
 while time.time() - t0 < duration:
     b = ser.readline()
@@ -128,22 +129,22 @@ while time.time() - t0 < duration:
     if m:
         wake_live.append({"ack_ms": int(m.group(1)), "post_ack_wait_ms": int(m.group(2)), "total_ms": int(m.group(3))})
         print(f"[LIVE] {s}", flush=True)
-    m = re.search(r"call [0-9a-f-]+ live after (\d+) ms", s)
+    m = re.search(r"call ([0-9a-f-]+) live after (\d+) ms", s)
     if m:
-        calls.append({"live_ms": int(m.group(1))})
-    m = re.search(r"call [0-9a-f-]+ ended: .*?(\d+) audio frames played, (\d+) dropped, (\d+) bad audio.*underrun=(\d+) max_rx_gap=(\d+) ms min_avail=(\d+) B", s)
+        calls_by_id.setdefault(m.group(1), {})["live_ms"] = int(m.group(2))
+    m = re.search(r"call ([0-9a-f-]+) ended: .*?(\d+) audio frames played, (\d+) dropped, (\d+) bad audio.*underrun=(\d+) max_rx_gap=(\d+) ms min_avail=(\d+) B", s)
     if m:
-        rec = calls[-1] if calls and "frames" not in calls[-1] else {}
-        if rec is not (calls[-1] if calls else None):
-            calls.append(rec)
-        rec.update({"frames": int(m.group(1)), "dropped": int(m.group(2)), "bad_audio": int(m.group(3)),
-                    "underrun": int(m.group(4)), "max_rx_gap_ms": int(m.group(5)), "min_avail_b": int(m.group(6))})
+        rec = calls_by_id.setdefault(m.group(1), {})
+        rec.update({"frames": int(m.group(2)), "dropped": int(m.group(3)), "bad_audio": int(m.group(4)),
+                    "underrun": int(m.group(5)), "max_rx_gap_ms": int(m.group(6)), "min_avail_b": int(m.group(7))})
         print(f"[CALL] {s}", flush=True)
     m = re.search(r"call loop summary: cap_fail=(\d+) tx_drop=(\d+) max_loop_ms=(\d+)", s)
     if m:
         loops.append({"cap_fail": int(m.group(1)), "tx_drop": int(m.group(2)), "max_loop_ms": int(m.group(3))})
         print(f"[LOOP] {s}", flush=True)
 ser.close()
+calls = list(calls_by_id.values())
+ended = [call for call in calls if "underrun" in call]
 
 def avg(xs): return round(sum(xs) / len(xs), 1) if xs else 0
 data = {
@@ -156,10 +157,11 @@ data = {
         "wake_infer_avg_ms": avg([x["infer_ms"] for x in wakes]),
         "post_ack_wait_avg_ms": avg([x["post_ack_wait_ms"] for x in wake_live]),
         "calls": len(calls),
+        "calls_with_end_stats": len(ended),
         "call_live_avg_ms": avg([x["live_ms"] for x in calls if "live_ms" in x]),
-        "total_underruns": sum(x.get("underrun", 0) for x in calls),
-        "total_dropped": sum(x.get("dropped", 0) for x in calls),
-        "max_rx_gap_ms": max([x.get("max_rx_gap_ms", 0) for x in calls], default=0),
+        "total_underruns": sum(x["underrun"] for x in ended) if ended else None,
+        "total_dropped": sum(x["dropped"] for x in ended) if ended else None,
+        "max_rx_gap_ms": max((x["max_rx_gap_ms"] for x in ended), default=None),
         "max_loop_ms": max([x.get("max_loop_ms", 0) for x in loops], default=0),
     }
 }

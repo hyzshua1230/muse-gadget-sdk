@@ -101,6 +101,10 @@ void muse_settings_set_avatar_skin(int skin);
 /* Default Pomodoro focus duration in minutes (1..180, default 25, saved in NVS). */
 int muse_settings_pomo_mins(void);
 void muse_settings_set_pomo_mins(int mins);
+#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3
+int muse_settings_pomo_completed(uint32_t day);
+void muse_settings_save_pomo_completed(uint32_t day, int count);
+#endif
 /* The UI's size for a person who hasn't chosen one: what the screen showed
  * before the setting existed. Not saved. */
 void muse_settings_set_text_size_default(int size);

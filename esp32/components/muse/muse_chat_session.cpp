@@ -1402,7 +1402,7 @@ static void photo_attach(char *photo, size_t len, uint32_t gen)
     s_turn.photo_len = len;
 }
 
-static char s_photo_turn_prompt[256];
+static char s_photo_turn_prompt[384];
 
 static void photo_turn_begin(char *photo, size_t len, uint32_t gen)
 {

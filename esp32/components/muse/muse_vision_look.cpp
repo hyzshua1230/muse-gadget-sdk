@@ -24,6 +24,7 @@
 
 extern "C" {
 #include "muse_audio.h"
+#include "muse_cyber_desk.h"
 #include "muse_board.h"
 #include "muse_chat.h"
 #include "muse_motion.h"
@@ -89,11 +90,14 @@ struct capture_job_t {
     char *jpeg_b64{nullptr};
     char qwen_reply[512]{};
     char err[64]{};
+    std::atomic<bool> cancelled{false};
+    std::atomic<bool> captured{false};
     std::atomic<int> done{0};   /* 1 = jpeg ready for Muse VM, 2 = qwen_reply ready, -1 = error */
 };
 
 static bool try_dashscope_vl(const char *prompt, const char *jpeg_b64, size_t b64_len,
-                             char *out_reply, size_t reply_cap, int *out_http_status)
+                             char *out_reply, size_t reply_cap, int *out_http_status,
+                             const std::atomic<bool> &cancelled)
 {
     *out_http_status = 0;
     nvs_handle_t nvs;
@@ -117,7 +121,7 @@ static bool try_dashscope_vl(const char *prompt, const char *jpeg_b64, size_t b6
 
     static const char k_head[] =
         "{\"model\":\"qwen-vl-plus\",\"input\":{\"messages\":["
-        "{\"role\":\"system\",\"content\":[{\"text\":\"你是桌面赛博小黑猫助手Muse，请用2句简短自然的口语中文（不要星号）回答画面内容。\"}]},"
+        "{\"role\":\"system\",\"content\":[{\"text\":\"你是桌面小黑猫助手Muse。根据用户问题和照片，用简短自然的中文回答，不使用星号。读字时保留原文，翻译时给出中文含义。画面模糊或文字看不清时直接说明，请用户靠近或补光，不猜测。\"}]},"
         "{\"role\":\"user\",\"content\":[{\"image\":\"data:image/jpeg;base64,";
     static const char k_mid[] = "\"},{\"text\":";
     static const char k_tail[] = "}]}]}}";
@@ -152,17 +156,17 @@ static bool try_dashscope_vl(const char *prompt, const char *jpeg_b64, size_t b6
     if (client) {
         esp_http_client_set_header(client, "Content-Type", "application/json");
         esp_http_client_set_header(client, "Authorization", auth);
-        if (esp_http_client_open(client, blen) == ESP_OK) {
+        if (!cancelled.load() && esp_http_client_open(client, blen) == ESP_OK) {
             int woff = 0;
-            while (woff < blen) {
+            while (woff < blen && !cancelled.load()) {
                 int w = esp_http_client_write(client, body + woff, blen - woff);
                 if (w <= 0) break;
                 woff += w;
             }
-            if (woff == blen) {
+            if (woff == blen && !cancelled.load()) {
                 esp_http_client_fetch_headers(client);
                 *out_http_status = esp_http_client_get_status_code(client);
-                while (rused < 8190) {
+                while (rused < 8190 && !cancelled.load()) {
                     int r = esp_http_client_read(client, rbuf + rused, 8190 - rused);
                     if (r <= 0) break;
                     rused += r;
@@ -176,7 +180,7 @@ static bool try_dashscope_vl(const char *prompt, const char *jpeg_b64, size_t b6
     free(body);
 
     bool ok = false;
-    if (*out_http_status == 200 && rused > 0) {
+    if (!cancelled.load() && *out_http_status == 200 && rused > 0) {
         cJSON *root = cJSON_Parse(rbuf);
         cJSON *output = cJSON_GetObjectItem(root, "output");
         cJSON *choices = cJSON_GetObjectItem(output ? output : root, "choices");
@@ -209,13 +213,21 @@ static void capture_worker(void *arg)
     bool ok = lckfb_camera_capture(&job->jpeg_b64, &cam_err);
     lckfb_camera_done();
     if (ok && job->jpeg_b64) {
+        job->captured.store(true);
         size_t b64_len = strlen(job->jpeg_b64);
         int ms = (int)((esp_timer_get_time() - t0) / 1000);
         ESP_LOGI(TAG, "look snapshot captured in %d ms (b64=%u B)", ms, (unsigned)b64_len);
+        if (job->cancelled.load()) {
+            free(job->jpeg_b64);
+            job->jpeg_b64 = nullptr;
+            job->done.store(-1);
+            vTaskDeleteWithCaps(nullptr);
+            return;
+        }
         if (job->try_qwen_fallback) {
             int http_st = 0;
             if (try_dashscope_vl(job->prompt, job->jpeg_b64, b64_len,
-                                 job->qwen_reply, sizeof(job->qwen_reply), &http_st)) {
+                                 job->qwen_reply, sizeof(job->qwen_reply), &http_st, job->cancelled)) {
                 free(job->jpeg_b64);
                 job->jpeg_b64 = nullptr;
                 job->done.store(2);
@@ -241,12 +253,14 @@ static void capture_worker(void *arg)
     vTaskDeleteWithCaps(nullptr);
 }
 
-static void speak_text_on_voice_task(const char *text, bool (*should_abort)(void))
+static void speak_text_on_voice_task(const char *text, bool (*should_abort)(void), bool show_face)
 {
-    muse_ui_image_hide();
-    muse_board->display_lock(-1);
-    muse_ui_show_face();
-    muse_board->display_unlock();
+    if (show_face) {
+        muse_ui_image_hide();
+        muse_board->display_lock(-1);
+        muse_ui_show_face();
+        muse_board->display_unlock();
+    }
     muse_state_set_asleep(false);
     muse_state_poke();
     muse_state_set_caption("%s", text);
@@ -294,6 +308,7 @@ static void speak_text_on_voice_task(const char *text, bool (*should_abort)(void
         }
     }
     if (res <= 0 || !pcm24 || frames24 < 3) {
+        muse_qwen_tts_cancel();
         free(pcm24);
         muse_state_make_happy();
         muse_state_set_mode(MUSE_MODE_IDLE);
@@ -373,14 +388,11 @@ extern "C" bool muse_vision_run_pending(bool after_call, bool (*should_abort)(vo
     muse_state_poke();
 
     if (do_speak) {
-        muse_board->display_lock(-1);
-        muse_ui_show_face();
-        muse_board->display_unlock();
         muse_state_make_happy();
         if (chime && muse_settings_speaker_on() && muse_settings_volume() > 0 && !muse_motion_quiet()) {
             muse_audio_chirp(2);
         }
-        speak_text_on_voice_task(speak_buf, should_abort);
+        speak_text_on_voice_task(speak_buf, should_abort, !muse_cyber_desk_is_visible());
         muse_wakeword_set_playback(false);
         return false;
     }
@@ -390,7 +402,7 @@ extern "C" bool muse_vision_run_pending(bool after_call, bool (*should_abort)(vo
     muse_ui_show_face();
     muse_board->display_unlock();
     muse_state_set_mode(MUSE_MODE_THINKING);
-    muse_state_set_caption("正在看一眼...");
+    muse_state_set_caption("正在拍照，请保持稳定...");
     if (muse_settings_speaker_on() && muse_settings_volume() > 0 && !muse_motion_quiet()) {
         muse_audio_chirp(1);
     }
@@ -418,7 +430,23 @@ extern "C" bool muse_vision_run_pending(bool after_call, bool (*should_abort)(vo
         return false;
     }
 
+    bool cancelled = false;
+    bool identifying = false;
     while (job->done.load() == 0) {
+        if (!cancelled && should_abort && should_abort()) {
+            cancelled = true;
+            job->cancelled.store(true);
+#if CONFIG_MUSE_LCKFB_CAMERA
+            lckfb_camera_preview_stop();
+#endif
+            muse_ui_image_hide();
+            muse_state_set_caption("已取消识图");
+            muse_state_set_mode(MUSE_MODE_IDLE);
+        }
+        if (!cancelled && !identifying && job->captured.load()) {
+            identifying = true;
+            muse_state_set_caption("正在识图，请稍候...");
+        }
         vTaskDelay(pdMS_TO_TICKS(25));
     }
 
@@ -432,18 +460,20 @@ extern "C" bool muse_vision_run_pending(bool after_call, bool (*should_abort)(vo
     job->~capture_job_t();
     heap_caps_free(job);
 
-    if (should_abort && should_abort()) {
+    if (cancelled || (should_abort && should_abort())) {
         free(jpeg_b64);
         muse_ui_image_hide();
+        muse_state_set_caption("已取消识图");
         muse_state_set_mode(MUSE_MODE_IDLE);
         muse_wakeword_set_playback(false);
+        printf("@look cancelled=1\n");
         return false;
     }
 
     if (st == 2 && qwen_reply[0]) {
-        printf("@look ok=1 mode=\"qwen_vl\" reply=\"%s\"\n", qwen_reply);
+        printf("@look ok=1 mode=\"qwen_vl\" reply_bytes=%u\n", (unsigned)strlen(qwen_reply));
         fflush(stdout);
-        speak_text_on_voice_task(qwen_reply, should_abort);
+        speak_text_on_voice_task(qwen_reply, should_abort, true);
         muse_wakeword_set_playback(false);
         return false;
     }
@@ -451,9 +481,9 @@ extern "C" bool muse_vision_run_pending(bool after_call, bool (*should_abort)(vo
 #if CONFIG_MUSE_PHOTO_NOTES
     if (st == 1 && jpeg_b64) {
         size_t b64_len = strlen(jpeg_b64);
-        char full_prompt[360];
+        char full_prompt[384];
         snprintf(full_prompt, sizeof(full_prompt),
-                 "%s（请结合附带的摄像头实拍照片，用简短自然的中文回答）", prompt);
+                 "%s（结合实拍照片简短回答。读字保留原文，翻译给出中文含义。看不清时请说明，不猜测。）", prompt);
         if (muse_hatch_photo_turn(full_prompt, jpeg_b64, b64_len)) {
             printf("@look ok=1 mode=\"muse_vm\" b64_len=%u\n", (unsigned)b64_len);
             fflush(stdout);

@@ -42,6 +42,9 @@ static atomic_bool s_busy;
 static atomic_bool s_preview_active;
 static atomic_bool s_preview_stop_req;
 static atomic_bool s_preview_after_call;
+static atomic_int s_color_target;
+static atomic_int s_color_result;
+static atomic_bool s_color_sample;
 
 /* Zero-reinit handoff from live preview directly to lckfb_camera_capture(). */
 static SemaphoreHandle_t s_handoff_sem;
@@ -139,6 +142,31 @@ static char *to_base64(const uint8_t *jpg, size_t len)
     return out;
 }
 
+/* 摄像头 RGB565 的高字节在前，与现有 JPEG 编码器一致。 */
+static int center_color(const uint8_t *buf, size_t len, size_t w, size_t h)
+{
+    if (!buf || !w || !h || w > 320 || h > 240 || len < w * h * 2) return LCKFB_COLOR_RETRY;
+    unsigned votes[4] = {0};
+    unsigned total = 0;
+    for (size_t y = h * 3 / 8; y < h * 5 / 8; y += 2) {
+        for (size_t x = w * 3 / 8; x < w * 5 / 8; x += 2) {
+            const uint8_t *p = buf + (y * w + x) * 2;
+            unsigned pixel = ((unsigned)p[0] << 8) | p[1];
+            unsigned r = (pixel >> 11) * 255 / 31;
+            unsigned g = ((pixel >> 5) & 63) * 255 / 63;
+            unsigned b = (pixel & 31) * 255 / 31;
+            votes[LCKFB_COLOR_RED] += r >= 80 && r > g + 35 && r > b + 35;
+            votes[LCKFB_COLOR_GREEN] += g >= 80 && g > r + 35 && g > b + 35;
+            votes[LCKFB_COLOR_BLUE] += b >= 80 && b > r + 35 && b > g + 35;
+            total++;
+        }
+    }
+    for (int c = LCKFB_COLOR_RED; c <= LCKFB_COLOR_BLUE; c++) {
+        if (votes[c] * 5 > total * 3) return c;
+    }
+    return LCKFB_COLOR_RETRY;
+}
+
 static void preview_task(void *arg)
 {
     (void)arg;
@@ -158,6 +186,13 @@ static void preview_task(void *arg)
     while (!atomic_load(&s_preview_stop_req) && esp_timer_get_time() < deadline) {
         camera_fb_t *fb = esp_camera_fb_get();
         if (fb) {
+            if (atomic_exchange(&s_color_sample, false)) {
+                int result = fb->format == PIXFORMAT_RGB565 ?
+                    center_color(fb->buf, fb->len, fb->width, fb->height) : LCKFB_COLOR_RETRY;
+                atomic_store(&s_color_result, result);
+                esp_camera_fb_return(fb);
+                break;
+            }
             if (fb->format == PIXFORMAT_RGB565 && fb->buf && fb->width <= 320 && fb->height <= 240) {
                 muse_ui_image_draw(0, 0, (int)fb->width, (int)fb->height, (const uint16_t *)fb->buf);
                 frames++;
@@ -195,6 +230,7 @@ static void preview_task(void *arg)
 
 out:
     deinit_camera();
+    atomic_store(&s_color_target, LCKFB_COLOR_NONE);
     atomic_store(&s_preview_active, false);
     atomic_store(&s_preview_stop_req, false);
     atomic_store(&s_busy, false);
@@ -211,19 +247,53 @@ bool lckfb_camera_preview_active(void)
     return atomic_load(&s_preview_active);
 }
 
-void lckfb_camera_preview_start(void)
+static bool start_preview(int target)
 {
     if (atomic_load(&s_preview_active) || atomic_exchange(&s_busy, true)) {
-        return;
+        return false;
     }
     atomic_store(&s_preview_stop_req, false);
+    atomic_store(&s_color_target, target);
+    atomic_store(&s_color_result, LCKFB_COLOR_NONE);
+    atomic_store(&s_color_sample, false);
     atomic_store(&s_preview_active, true);
     if (xTaskCreateWithCaps(preview_task, "cam_prev", 6144, NULL, 3, NULL,
                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
         ESP_LOGW(TAG, "preview task create failed");
         atomic_store(&s_preview_active, false);
+        atomic_store(&s_color_target, LCKFB_COLOR_NONE);
         atomic_store(&s_busy, false);
+        return false;
     }
+    return true;
+}
+
+void lckfb_camera_preview_start(void)
+{
+    start_preview(LCKFB_COLOR_NONE);
+}
+
+bool lckfb_camera_color_start(int target)
+{
+    return start_preview(target);
+}
+
+int lckfb_camera_color_target(void)
+{
+    return atomic_load(&s_color_target);
+}
+
+bool lckfb_camera_color_sample(void)
+{
+    if (!lckfb_camera_color_target()) return false;
+    atomic_store(&s_color_sample, true);
+    return true;
+}
+
+int lckfb_camera_color_result(void)
+{
+    if (lckfb_camera_preview_active()) return LCKFB_COLOR_NONE;
+    return atomic_exchange(&s_color_result, LCKFB_COLOR_NONE);
 }
 
 void lckfb_camera_preview_stop(void)
@@ -266,6 +336,10 @@ bool lckfb_camera_capture(char **jpeg_base64, const char **error)
     }
     *jpeg_base64 = NULL;
     *error = NULL;
+    if (lckfb_camera_color_target()) {
+        *error = "camera busy";
+        return false;
+    }
 
     /* Fast path: if live preview is running, grab its next warm frame directly
      * without paying ~1.5s for deinit + reinit. */

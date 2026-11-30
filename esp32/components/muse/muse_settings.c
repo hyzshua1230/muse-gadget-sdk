@@ -617,3 +617,21 @@ void muse_settings_set_pomo_mins(int mins)
     atomic_store(&s_pomo_mins_loaded, true);
     save_u8("pomo_min", (uint8_t)mins);
 }
+
+#if CONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3
+/* 同一个 NVS 值保存日期和次数，断电时不会读到两天拼接的记录。 */
+int muse_settings_pomo_completed(uint32_t day)
+{
+    uint64_t saved = 0;
+    if (nvs_get_u64(s_nvs, "pomo_today", &saved) != ESP_OK || (saved >> 32) != day) return 0;
+    return (int)(uint32_t)saved;
+}
+
+void muse_settings_save_pomo_completed(uint32_t day, int count)
+{
+    uint64_t saved = ((uint64_t)day << 32) | (uint32_t)count;
+    esp_err_t err = nvs_set_u64(s_nvs, "pomo_today", saved);
+    if (err == ESP_OK) err = nvs_commit(s_nvs);
+    if (err != ESP_OK) ESP_LOGW(TAG, "saving pomodoro count: %s", esp_err_to_name(err));
+}
+#endif

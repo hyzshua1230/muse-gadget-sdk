@@ -36,6 +36,7 @@ extern "C" {
  * Cutoffs, from models/hey_muse.json:
  *   Low 0.26 (fewest false wakes), Default 0.22, High 0.13 (easiest to
  *   trigger).
+ * 立创实战派使用独立阈值，且窗口内至少两次推理超过所在档位阈值。
  */
 
 #define WW_DETECTOR_WINDOW 5

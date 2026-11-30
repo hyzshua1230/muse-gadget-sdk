@@ -16,8 +16,9 @@ __pycache__/
 .venv/
 build/
 
-# Claude Code
+# Claude Code / Agent IDEs
 .claude/
+.workbuddy/
 # Interactive simulator screenshot.
 muse-simulator.ppm
 

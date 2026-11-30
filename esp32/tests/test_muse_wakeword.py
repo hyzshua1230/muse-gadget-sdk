@@ -546,17 +546,19 @@ class WakeWordDetector(unittest.TestCase):
         harness = Path(cls.tmp.name) / 'detector.c'
         harness.write_text(DETECTOR_HARNESS)
         cls.binary = Path(cls.tmp.name) / 'detector'
+        cls.board_binary = Path(cls.tmp.name) / 'detector-lckfb'
         cc = shlex.split(os.environ.get('CC', 'cc'))
-        result = subprocess.run(
-            [*cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', *SANITIZE,
-             '-I', str(WW), '-I', str(WW / 'include'), str(harness),
-             str(WW / 'ww_detector.c'), '-o', str(cls.binary)],
-            capture_output=True, text=True)
-        if result.returncode:
-            raise AssertionError(result.stdout + result.stderr)
+        for binary, flags in ((cls.binary, []), (cls.board_binary, ['-DCONFIG_MUSE_BOARD_LCKFB_SZPI_ESP32S3=1'])):
+            result = subprocess.run(
+                [*cc, '-std=gnu11', '-Wall', '-Wextra', '-Werror', *SANITIZE, *flags,
+                 '-I', str(WW), '-I', str(WW / 'include'), str(harness),
+                 str(WW / 'ww_detector.c'), '-o', str(binary)],
+                capture_output=True, text=True)
+            if result.returncode:
+                raise AssertionError(result.stdout + result.stderr)
 
-    def run_detector(self, lines, sensitivity='default'):
-        ran = subprocess.run([str(self.binary), sensitivity], input='\n'.join(lines) + '\n',
+    def run_detector(self, lines, sensitivity='default', binary=None):
+        ran = subprocess.run([str(binary or self.binary), sensitivity], input='\n'.join(lines) + '\n',
                              capture_output=True, text=True, env=ENV)
         self.assertEqual(ran.returncode, 0, ran.stderr)
         out = ran.stdout.split()
@@ -570,6 +572,23 @@ class WakeWordDetector(unittest.TestCase):
         # Low sensitivity is the strictest cutoff, High the most permissive.
         self.assertGreater(cutoffs['low'], cutoffs['default'])
         self.assertGreater(cutoffs['default'], cutoffs['high'])
+
+    def test_lckfb_rejects_isolated_peaks_at_every_sensitivity(self):
+        for sensitivity in ('low', 'default', 'high'):
+            _, fired = self.run_detector(['0', '0', '1', '0', '0'] + ['0'] * 5,
+                                         sensitivity, self.board_binary)
+            self.assertEqual(fired, [])
+
+    def test_lckfb_sensitivity_and_supported_wake(self):
+        for level, scores, expected in (
+                ('default', ['0.035'] * 8, []),
+                ('high', ['0.023'] * 5, [4]),
+                ('default', ['0', '0.055', '0.184', '0.075', '0'], [4]),
+                ('low', ['0', '0.055', '0.184', '0.075', '0'], []),
+                ('low', ['0.14'] * 5, [4])):
+            with self.subTest(level=level, scores=scores):
+                _, fired = self.run_detector(scores, level, self.board_binary)
+                self.assertEqual(fired, expected)
 
     def test_needs_five_real_values_and_a_mean_strictly_above(self):
         _, fired = self.run_detector(['1.0'] * 4)

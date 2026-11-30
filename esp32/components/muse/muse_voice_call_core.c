@@ -687,12 +687,14 @@ bool muse_vc_parse_event(const char *line, size_t len, muse_vc_event_t *ev)
                span_is(type, "hatch.voice.transcription.delta")) {
         if (get_string(line, len, "delta", &ev->text) || get_string(line, len, "text", &ev->text)) {
             ev->kind = MUSE_VC_EV_USER_DELTA;
+            get_string(line, len, "item_id", &ev->item_id);
         }
     } else if (span_is(type, "conversation.item.input_audio_transcription.completed") ||
                span_is(type, "transcription.completed") ||
                span_is(type, "hatch.voice.transcription.completed")) {
         if (get_string(line, len, "transcript", &ev->text) || get_string(line, len, "text", &ev->text)) {
             ev->kind = MUSE_VC_EV_USER_TEXT;
+            get_string(line, len, "item_id", &ev->item_id);
         }
     } else if (span_is(type, "conversation.item.added")) {
         muse_vc_span_t item_type, name;
@@ -1035,6 +1037,11 @@ static bool take_id(muse_vc_span_t s, char *out, size_t cap)
     }
     memcpy(out, probe, n + 1);
     return true;
+}
+
+bool muse_vc_read_id(muse_vc_span_t raw, char *out, size_t cap)
+{
+    return take_id(raw, out, cap);
 }
 
 /* ---- Push-to-talk reply gate ---- */
