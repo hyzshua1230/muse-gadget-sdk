@@ -801,6 +801,16 @@ lv_obj_t *muse_cyber_desk_build(lv_obj_t *tv, muse_cyber_desk_font_fn_t font_for
     lv_obj_set_style_bg_opa(s_tile, LV_OPA_COVER, 0);
 
     const lv_font_t *cjk = s_font_for ? s_font_for("周日") : &lv_font_unscii_16;
+    const lv_font_t *pomo_font = cjk;
+#if CONFIG_MUSE_CJK_FONT
+    if (cjk->fallback) {
+        /* Use the CJK glyphs' own baseline and line height in the timer card. */
+        static lv_font_t timer_cjk;
+        timer_cjk = *cjk->fallback;
+        timer_cjk.fallback = &lv_font_unscii_16;
+        pomo_font = &timer_cjk;
+    }
+#endif
 
     /* 1. Top Header Bar (y=6..34): Date/Weekday on left, Live Weather pill on right */
     lv_obj_t *hdr = lv_obj_create(s_tile);
@@ -886,22 +896,22 @@ lv_obj_t *muse_cyber_desk_build(lv_obj_t *tv, muse_cyber_desk_font_fn_t font_for
     s_pomo_title_lbl = lv_label_create(s_pomo_card);
     lv_obj_set_width(s_pomo_title_lbl, 184);
     lv_label_set_long_mode(s_pomo_title_lbl, LV_LABEL_LONG_DOT);
-    lv_obj_set_style_text_font(s_pomo_title_lbl, cjk, 0);
+    lv_obj_set_style_text_font(s_pomo_title_lbl, pomo_font, 0);
     lv_obj_set_style_text_color(s_pomo_title_lbl, lv_color_hex(0x00F5D4), 0);
     lv_label_set_text(s_pomo_title_lbl, "番茄钟 · 点时间调整");
-    lv_obj_align(s_pomo_title_lbl, LV_ALIGN_TOP_LEFT, 10, 4);
+    lv_obj_align(s_pomo_title_lbl, LV_ALIGN_TOP_LEFT, 10, 3);
 
     s_pomo_time_lbl = lv_label_create(s_pomo_card);
     lv_obj_set_style_text_font(s_pomo_time_lbl, &lv_font_unscii_16, 0);
     lv_obj_set_style_text_color(s_pomo_time_lbl, lv_color_hex(0xFFFFFF), 0);
     lv_label_set_text_fmt(s_pomo_time_lbl, "%02d:00", init_secs / 60);
-    lv_obj_align(s_pomo_time_lbl, LV_ALIGN_TOP_LEFT, 10, 39);
+    lv_obj_align(s_pomo_time_lbl, LV_ALIGN_TOP_LEFT, 10, 42);
 
     /* 时长切换的点击范围与倒计时对齐，避开完成次数和按钮。 */
     lv_obj_t *time_hit = lv_obj_create(s_pomo_card);
     lv_obj_remove_style_all(time_hit);
     lv_obj_set_size(time_hit, 104, 32);
-    lv_obj_align(time_hit, LV_ALIGN_TOP_LEFT, 4, 34);
+    lv_obj_align(time_hit, LV_ALIGN_TOP_LEFT, 4, 36);
     lv_obj_add_flag(time_hit, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(time_hit, on_time_clicked, LV_EVENT_CLICKED, NULL);
 
@@ -909,10 +919,10 @@ lv_obj_t *muse_cyber_desk_build(lv_obj_t *tv, muse_cyber_desk_font_fn_t font_for
     /* UNSCII-16 每字符 16 像素，180:00 占 96 像素。 */
     lv_obj_set_width(s_pomo_sub_lbl, 84);
     lv_label_set_long_mode(s_pomo_sub_lbl, LV_LABEL_LONG_DOT);
-    lv_obj_set_style_text_font(s_pomo_sub_lbl, cjk, 0);
+    lv_obj_set_style_text_font(s_pomo_sub_lbl, pomo_font, 0);
     lv_obj_set_style_text_color(s_pomo_sub_lbl, lv_color_hex(0x8CA2C0), 0);
     lv_label_set_text(s_pomo_sub_lbl, "今日0");
-    lv_obj_align(s_pomo_sub_lbl, LV_ALIGN_TOP_LEFT, 112, 39);
+    lv_obj_align(s_pomo_sub_lbl, LV_ALIGN_TOP_LEFT, 112, 36);
 
     s_pomo_bar = lv_bar_create(s_pomo_card);
     lv_obj_set_size(s_pomo_bar, 184, 10);
@@ -928,8 +938,9 @@ lv_obj_t *muse_cyber_desk_build(lv_obj_t *tv, muse_cyber_desk_font_fn_t font_for
 
     /* Start / Pause button */
     s_btn_start = lv_btn_create(s_pomo_card);
-    lv_obj_set_size(s_btn_start, 88, 38);
-    lv_obj_align(s_btn_start, LV_ALIGN_TOP_RIGHT, -10, 8);
+    lv_obj_set_size(s_btn_start, 88, 36);
+    lv_obj_align(s_btn_start, LV_ALIGN_TOP_RIGHT, -10, 7);
+    lv_obj_set_style_pad_all(s_btn_start, 0, 0);
     lv_obj_set_style_bg_color(s_btn_start, lv_color_hex(0x00B4D8), 0);
     lv_obj_set_style_bg_opa(s_btn_start, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(s_btn_start, 8, 0);
@@ -937,15 +948,16 @@ lv_obj_t *muse_cyber_desk_build(lv_obj_t *tv, muse_cyber_desk_font_fn_t font_for
     lv_obj_add_event_cb(s_btn_start, on_start_clicked, LV_EVENT_CLICKED, NULL);
 
     s_btn_start_lbl = lv_label_create(s_btn_start);
-    lv_obj_set_style_text_font(s_btn_start_lbl, cjk, 0);
+    lv_obj_set_style_text_font(s_btn_start_lbl, pomo_font, 0);
     lv_obj_set_style_text_color(s_btn_start_lbl, lv_color_hex(0x04101E), 0);
     lv_label_set_text(s_btn_start_lbl, "开始专注");
     lv_obj_center(s_btn_start_lbl);
 
     /* Reset button (short tap = reset 25m, long press = 5s live demo!) */
     s_btn_reset = lv_btn_create(s_pomo_card);
-    lv_obj_set_size(s_btn_reset, 88, 30);
-    lv_obj_align(s_btn_reset, LV_ALIGN_BOTTOM_RIGHT, -10, -8);
+    lv_obj_set_size(s_btn_reset, 88, 36);
+    lv_obj_align(s_btn_reset, LV_ALIGN_BOTTOM_RIGHT, -10, -7);
+    lv_obj_set_style_pad_all(s_btn_reset, 0, 0);
     lv_obj_set_style_bg_color(s_btn_reset, lv_color_hex(0x1B2A44), 0);
     lv_obj_set_style_bg_opa(s_btn_reset, LV_OPA_COVER, 0);
     lv_obj_set_style_border_color(s_btn_reset, lv_color_hex(0x334E7B), 0);
@@ -955,7 +967,7 @@ lv_obj_t *muse_cyber_desk_build(lv_obj_t *tv, muse_cyber_desk_font_fn_t font_for
     lv_obj_add_event_cb(s_btn_reset, on_reset_event, LV_EVENT_ALL, NULL);
 
     s_btn_reset_lbl = lv_label_create(s_btn_reset);
-    lv_obj_set_style_text_font(s_btn_reset_lbl, cjk, 0);
+    lv_obj_set_style_text_font(s_btn_reset_lbl, pomo_font, 0);
     lv_obj_set_style_text_color(s_btn_reset_lbl, lv_color_hex(0xB8C7E0), 0);
     lv_label_set_text(s_btn_reset_lbl, "重置");
     lv_obj_center(s_btn_reset_lbl);
@@ -1215,7 +1227,7 @@ void muse_cyber_desk_tick(void)
 
         char sbuf[32];
         if (pcomp >= 1000) {
-            snprintf(sbuf, sizeof(sbuf), "%d个", pcomp);
+            snprintf(sbuf, sizeof(sbuf), "999+");
         } else {
             snprintf(sbuf, sizeof(sbuf), "%s%d", time_valid ? "今日" : "本次", pcomp);
         }
