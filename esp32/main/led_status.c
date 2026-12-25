@@ -1069,11 +1069,15 @@ static bool voice_render(void) {
     easyinput_board_green(state == LED_STATE_WS_CONNECTED);
 #endif
 #if CONFIG_HOMEHUB_RADIO
+    // 仅 LED 任务访问。WS2812 保持上一帧，清灯失败则下一轮重试。
+    static bool strip_cleared;
     if (atomic_load(&s_radio_dark)) {
-        ring_fill((rgb_t){0,0,0});
+        if (!strip_cleared && s_strip)
+            strip_cleared = led_strip_clear(s_strip) == ESP_OK;
         led_wait(VOICE_FRAME_MS);
         return true;
     }
+    strip_cleared = false;
 #endif
     if (voice == LED_VOICE_IDLE && (state != LED_STATE_ERROR || network_light) && !easyinput_board_muted() &&
         esp_timer_get_time() < brightness_until) {
