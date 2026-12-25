@@ -17,6 +17,8 @@
 #include "button.h"
 #include "stack_monitor.h"
 
+#include <stdint.h>
+
 #include "driver/gpio.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -57,7 +59,7 @@ void button_set_press_cb(button_press_cb cb) {
 static const int s_keys[9] = {2, 47, 38, 41, 1, 6, 7, 48, 18};
 static void button_task(void *arg) {
     bool stable[9] = {0}, candidate[9] = {0}, fired = false;
-    unsigned ticks[9] = {0};
+    uint8_t ticks[9] = {0};
     int64_t s8_start = 0, dial_start = 0, s5_start = 0;
 #if CONFIG_HOMEHUB_RADIO
     int64_t s6_start = 0, s7_start = 0;
