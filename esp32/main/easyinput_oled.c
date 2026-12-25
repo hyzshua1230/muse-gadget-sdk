@@ -48,15 +48,20 @@ static esp_err_t commands(const uint8_t *data, size_t size) {
     return i2c_master_transmit(s_device, packet, size + 1, 100);
 }
 
-static esp_err_t display_frame(const uint8_t *frame) {
+static esp_err_t display_frame(const uint8_t *frame, uint8_t *previous, bool first) {
     for (unsigned page = 0; page < 8; ++page) {
+        const uint8_t *pixels = frame + page * 128;
+        uint8_t *cached = previous + page * 128;
+        if (!first && memcmp(pixels, cached, 128) == 0) continue;
+
         const uint8_t position[] = {0xb0 | page, 0x00, 0x10};
         esp_err_t err = commands(position, sizeof(position));
         if (err != ESP_OK) return err;
         uint8_t packet[129] = {0x40};
-        memcpy(packet + 1, frame + page * 128, 128);
+        memcpy(packet + 1, pixels, 128);
         err = i2c_master_transmit(s_device, packet, sizeof(packet), 100);
         if (err != ESP_OK) return err;
+        memcpy(cached, pixels, 128);
     }
     return ESP_OK;
 }
@@ -535,9 +540,9 @@ static void oled_task(void *arg) {
             ESP_LOGI(TAG, "brightness diag: requested=%d low_glow=%d radio=%d command=0x81 value=0x%02x action=cached result=not_sent",
                      percent, (int)low_glow, (int)dark, level);
         }
-        if (err == ESP_OK && (first || memcmp(frames, frames + 1024, 1024))) {
-            err = display_frame(frames);
-            if (err == ESP_OK) { memcpy(frames + 1024, frames, 1024); first = false; }
+        if (err == ESP_OK) {
+            err = display_frame(frames, frames + 1024, first);
+            if (err == ESP_OK) first = false;
         }
         if (err == ESP_OK && !on) {
             const uint8_t enable[] = {0xaf}; err = commands(enable, sizeof(enable)); on = err == ESP_OK;
